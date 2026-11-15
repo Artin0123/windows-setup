@@ -1,6 +1,6 @@
 ﻿# shell-env.ps1 - 寫入 Bash (~/.bashrc) 與 PowerShell ($PROFILE) 的環境設定（含 venv 自動啟動）
 # 以標記區塊管理，可重複執行（已存在就原地更新，不會重複寫入）。
-# 前提：標記區塊只由本腳本維護、不手動編輯；唯一要人填的是 FIRECRAWL_API_KEY。
+# 前提：標記區塊只由本腳本維護、不手動編輯；唯一要人填的是 API key（EXA_API_KEY、KEENABLE_API_KEY）。
 #
 # ※※※ 本檔必須以 UTF-8 with BOM 儲存 ※※※
 # PS 5.1 對無 BOM 的 .ps1 以 ANSI 解析，中文註解亂碼會導致解析直接失敗。
@@ -220,14 +220,26 @@ foreach ($psProfilePath in $psTargets) {
     }
 }
 
-# FIRECRAWL_API_KEY 空值占位：只放 pwsh 的 $PROFILE；
+# API key 空值占位（EXA_API_KEY、KEENABLE_API_KEY）：只放 pwsh 的 $PROFILE；
 # 門檻是「檔案裡有沒有賦值行」——使用者填過值之後，此段永遠不會再動它
+$apiKeys = @('EXA_API_KEY', 'KEENABLE_API_KEY')
 foreach ($psProfilePath in ($psTargets | Where-Object { $_ -notmatch 'WindowsPowerShell' })) {
     $psCur = Read-Utf8Text $psProfilePath
-    if ($psCur -notmatch '(?m)^\s*\$env:FIRECRAWL_API_KEY\s*=') {
-        $apiBlock = '# === API_KEY_PLACEHOLDER_START ===' + "`n" + '$env:FIRECRAWL_API_KEY = ''''' + "`n" + '# === API_KEY_PLACEHOLDER_END ==='
-        [System.IO.File]::WriteAllText($psProfilePath, ($psCur.TrimEnd("`n") + "`n`n" + ($apiBlock -replace "`n", "`r`n") + "`n"), $utf8Bom)
-        Write-Host '[PowerShell] 已補上 FIRECRAWL_API_KEY 空值占位（請自行填入 key）。' -ForegroundColor Yellow
+    $missing = @($apiKeys | Where-Object { $psCur -notmatch ('(?m)^\s*\$env:' + [regex]::Escape($_) + '\s*=') })
+    if ($missing.Count -gt 0) {
+        $addLines = ($missing | ForEach-Object { "`$env:$_ = ''" }) -join "`n"
+        $endMarker = '# === API_KEY_PLACEHOLDER_END ==='
+        $endIdx = $psCur.IndexOf($endMarker)
+        if ($endIdx -ge 0) {
+            $before = $psCur.Substring(0, $endIdx)
+            if (-not $before.EndsWith("`n")) { $before += "`n" }
+            $psNew = $before + $addLines + "`n" + $psCur.Substring($endIdx)
+        } else {
+            $apiBlock = '# === API_KEY_PLACEHOLDER_START ===' + "`n" + $addLines + "`n" + $endMarker
+            $psNew = $psCur.TrimEnd("`n") + "`n`n" + $apiBlock + "`n"
+        }
+        [System.IO.File]::WriteAllText($psProfilePath, ($psNew -replace "`n", "`r`n"), $utf8Bom)
+        Write-Host "[PowerShell] 已補上 $($missing -join ', ') 空值占位（請自行填入 key）。" -ForegroundColor Yellow
     }
 }
 
