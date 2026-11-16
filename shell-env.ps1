@@ -220,26 +220,30 @@ foreach ($psProfilePath in $psTargets) {
     }
 }
 
-# API key 空值占位（EXA_API_KEY、KEENABLE_API_KEY）：只放 pwsh 的 $PROFILE；
+# 環境變數占位（AGENT_BROWSER_EXECUTABLE_PATH 預設帶值；EXA_API_KEY、KEENABLE_API_KEY 空值占位）：只放 pwsh 的 $PROFILE；
 # 門檻是「檔案裡有沒有賦值行」——使用者填過值之後，此段永遠不會再動它
-$apiKeys = @('EXA_API_KEY', 'KEENABLE_API_KEY')
+$envPlaceholders = @(
+    @{ Name = 'AGENT_BROWSER_EXECUTABLE_PATH'; Line = '$env:AGENT_BROWSER_EXECUTABLE_PATH = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"' }
+    @{ Name = 'EXA_API_KEY';                   Line = "`$env:EXA_API_KEY = ''" }
+    @{ Name = 'KEENABLE_API_KEY';              Line = "`$env:KEENABLE_API_KEY = ''" }
+)
 foreach ($psProfilePath in ($psTargets | Where-Object { $_ -notmatch 'WindowsPowerShell' })) {
     $psCur = Read-Utf8Text $psProfilePath
-    $missing = @($apiKeys | Where-Object { $psCur -notmatch ('(?m)^\s*\$env:' + [regex]::Escape($_) + '\s*=') })
+    $missing = @($envPlaceholders | Where-Object { $psCur -notmatch ('(?m)^\s*\$env:' + [regex]::Escape($_.Name) + '\s*=') })
     if ($missing.Count -gt 0) {
-        $addLines = ($missing | ForEach-Object { "`$env:$_ = ''" }) -join "`n"
-        $endMarker = '# === API_KEY_PLACEHOLDER_END ==='
+        $addLines = ($missing | ForEach-Object { $_.Line }) -join "`n"
+        $endMarker = '# === USER_ENV_END ==='
         $endIdx = $psCur.IndexOf($endMarker)
         if ($endIdx -ge 0) {
             $before = $psCur.Substring(0, $endIdx)
             if (-not $before.EndsWith("`n")) { $before += "`n" }
             $psNew = $before + $addLines + "`n" + $psCur.Substring($endIdx)
         } else {
-            $apiBlock = '# === API_KEY_PLACEHOLDER_START ===' + "`n" + $addLines + "`n" + $endMarker
-            $psNew = $psCur.TrimEnd("`n") + "`n`n" + $apiBlock + "`n"
+            $envBlock = '# === USER_ENV_START ===' + "`n" + $addLines + "`n" + $endMarker
+            $psNew = $psCur.TrimEnd("`n") + "`n`n" + $envBlock + "`n"
         }
         [System.IO.File]::WriteAllText($psProfilePath, ($psNew -replace "`n", "`r`n"), $utf8Bom)
-        Write-Host "[PowerShell] 已補上 $($missing -join ', ') 空值占位（請自行填入 key）。" -ForegroundColor Yellow
+        Write-Host "[PowerShell] 已補上 $(($missing | ForEach-Object { $_.Name }) -join ', ') 環境變數設定。" -ForegroundColor Yellow
     }
 }
 
