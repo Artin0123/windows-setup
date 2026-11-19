@@ -220,30 +220,58 @@ foreach ($psProfilePath in $psTargets) {
     }
 }
 
-# 環境變數占位（AGENT_BROWSER_EXECUTABLE_PATH 預設帶值；EXA_API_KEY、KEENABLE_API_KEY 空值占位）：只放 pwsh 的 $PROFILE；
-# 門檻是「檔案裡有沒有賦值行」——使用者填過值之後，此段永遠不會再動它
+# 環境變數占位（EXA_API_KEY、KEENABLE_API_KEY 空值占位）：只放 pwsh 的 $PROFILE 最前面（USER_ENV → SHELL_ENV → NATIVE_VENV_AUTO_ACTIVATE）；
+# 門檻是「檔案裡有沒有賦值行」——使用者填過值之後，此段永遠不會再動它。
+#
+# ※ 不設定 AGENT_BROWSER_EXECUTABLE_PATH（不指向 msedge.exe）的原因：
+#    Windows 上的 msedge.exe 啟動後會將工作交接給子程序或背景程序，並立刻讓父程序以 exit code 0 結束；
+#    agent-browser 會監控自己啟動的父程序，在 DevToolsActivePort 寫入前看到 exit code 0 就會判定閃退而失敗
+#    （即使搭配獨立 --profile / --session 亦然）。改以 `agent-browser install` 安裝獨立的 Chrome for Testing 即可正常自動啟動。
 $envPlaceholders = @(
-    @{ Name = 'AGENT_BROWSER_EXECUTABLE_PATH'; Line = '$env:AGENT_BROWSER_EXECUTABLE_PATH = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"' }
     @{ Name = 'EXA_API_KEY';                   Line = "`$env:EXA_API_KEY = ''" }
     @{ Name = 'KEENABLE_API_KEY';              Line = "`$env:KEENABLE_API_KEY = ''" }
 )
 foreach ($psProfilePath in ($psTargets | Where-Object { $_ -notmatch 'WindowsPowerShell' })) {
     $psCur = Read-Utf8Text $psProfilePath
-    $missing = @($envPlaceholders | Where-Object { $psCur -notmatch ('(?m)^\s*\$env:' + [regex]::Escape($_.Name) + '\s*=') })
+    $startMarker = '# === USER_ENV_START ==='
+    $endMarker   = '# === USER_ENV_END ==='
+    $userEnvPattern = '(?s)' + [regex]::Escape($startMarker) + '\n?(.*?)\n?' + [regex]::Escape($endMarker)
+    $m = [regex]::Match($psCur, $userEnvPattern)
+    $cleanedCount = 0
+
+    if ($m.Success) {
+        $rawLines   = @($m.Groups[1].Value -split "`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $validLines = @($rawLines | Where-Object { $_ -match '^\s*\$(?:env:[A-Za-z_][A-Za-z0-9_]*|\{env:[^}]+\})\s*=' })
+        $cleanedCount = $rawLines.Count - $validLines.Count
+        $inner = if ($validLines.Count -gt 0) { ($validLines -join "`n") + "`n" } else { "" }
+        $psNew = $psCur.Substring(0, $m.Index) + $startMarker + "`n" + $inner + $endMarker + $psCur.Substring($m.Index + $m.Length)
+    } else {
+        $psNew = $psCur
+    }
+
+    $missing = @($envPlaceholders | Where-Object { $psNew -notmatch ('(?m)^\s*\$env:' + [regex]::Escape($_.Name) + '\s*=') })
     if ($missing.Count -gt 0) {
         $addLines = ($missing | ForEach-Object { $_.Line }) -join "`n"
-        $endMarker = '# === USER_ENV_END ==='
-        $endIdx = $psCur.IndexOf($endMarker)
+        $endIdx = $psNew.IndexOf($endMarker)
         if ($endIdx -ge 0) {
-            $before = $psCur.Substring(0, $endIdx)
+            $before = $psNew.Substring(0, $endIdx)
             if (-not $before.EndsWith("`n")) { $before += "`n" }
-            $psNew = $before + $addLines + "`n" + $psCur.Substring($endIdx)
+            $psNew = $before + $addLines + "`n" + $psNew.Substring($endIdx)
         } else {
-            $envBlock = '# === USER_ENV_START ===' + "`n" + $addLines + "`n" + $endMarker
-            $psNew = $psCur.TrimEnd("`n") + "`n`n" + $envBlock + "`n"
+            # 全新時插在檔頭（SHELL_ENV 之前），讓需要手動填寫的設定在最上方一目了然
+            $envBlock = $startMarker + "`n" + $addLines + "`n" + $endMarker
+            $psNew = if ([string]::IsNullOrWhiteSpace($psNew)) { $envBlock + "`n" } else { $envBlock + "`n`n" + $psNew.TrimStart("`n") }
         }
+    }
+
+    if ($psNew -ne $psCur) {
         [System.IO.File]::WriteAllText($psProfilePath, ($psNew -replace "`n", "`r`n"), $utf8Bom)
-        Write-Host "[PowerShell] 已補上 $(($missing | ForEach-Object { $_.Name }) -join ', ') 環境變數設定。" -ForegroundColor Yellow
+        if ($cleanedCount -gt 0) {
+            Write-Host "[PowerShell] 已清理 USER_ENV 區塊內 $cleanedCount 行非變數語句。" -ForegroundColor Yellow
+        }
+        if ($missing.Count -gt 0) {
+            Write-Host "[PowerShell] 已補上 $(($missing | ForEach-Object { $_.Name }) -join ', ') 環境變數設定。" -ForegroundColor Yellow
+        }
     }
 }
 
