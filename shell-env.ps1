@@ -182,6 +182,61 @@ if ($PSVersionTable.PSVersion.Major -le 5 -and -not $__isHeadless) {
         }
     } catch { }
 }
+
+# 無頭且 stdin 被重導時的 rg 防呆：無路徑且非管線輸入時補 '.'，避免等未送 EOF 的管道卡死；互動終端零介入。
+# 已知限制／刻意的取捨：
+#   1. 函式不把 exit code 透傳成 $?／||／&& 的成敗（原生 rg 會）；判斷成敗請用 $LASTEXITCODE（有正確透傳）。
+#   2. '< 檔案' 重導的 stdin 也會被本防呆改成搜尋 cwd：無頭下繼承 stdin 幾乎都是意外，
+#      且與 rg 對不可讀 stdin 的 './' 回退語意一致（rg --debug 可見此 heuristic）。
+#   3. 吃值選項白名單需在 rg 升級時對照 rg --help 同步（rg 15.2 已核對）。漏列時有兜底：誤判只會退化為
+#      「rg 讀到空 stdin、exit 1」而非卡死；白名單僅影響結果品質（能否補 '.' 搜 cwd），不是正確性關鍵。
+#   4. 僅 Windows：'rg.exe' + ';' 分隔的 PATH 掃描是平台專屬，非 Windows 下不介入。
+if ($env:OS -eq 'Windows_NT' -and $__isHeadless -and [Console]::IsInputRedirected) {
+    function global:rg {
+        if ($global:__rgPathKey -ne $env:PATH -or -not $global:__rgExe) {
+            $global:__rgPathKey = $env:PATH; $global:__rgExe = $null
+            foreach ($d in ($env:PATH -split ';')) {
+                if (-not $d) { continue }
+                $c = [IO.Path]::Combine($d.Trim('"'), 'rg.exe')
+                if ([IO.File]::Exists($c)) { $global:__rgExe = $c; break }
+            }
+        }
+        if (-not $global:__rgExe) { throw [System.Management.Automation.CommandNotFoundException]::new("The term 'rg' is not recognized.") }
+        if ($MyInvocation.ExpectingInput) { $input | & $global:__rgExe @args; return }
+
+        $pos = 0; $hasPat = $false; $skipNext = $false; $literal = $false; $sawStdin = $false
+        foreach ($a in $args) {
+            $s = [string]$a
+            if ($skipNext) { $skipNext = $false; continue }
+            if ($literal)  { if ($s -eq '-') { $sawStdin = $true }; $pos++; continue }
+            if ($s -eq '--') { $literal = $true; continue }
+            if ($s -eq '-') { $sawStdin = $true; $pos++; continue }
+            if (-not $s.StartsWith('-')) { $pos++; continue }
+            if ($s.StartsWith('--')) {
+                if ($s -cmatch '^--(?:regexp|file)(?:=.*)?$|^--files$') { $hasPat = $true }
+                if ($s -cmatch '^--(?:after-context|before-context|colors?|context(?:-separator)?|dfa-size-limit|encoding|engine|field-(?:context|match)-separator|file|ignore-file|i?glob|hostname-bin|hyperlink-format|max-(?:columns|count|depth|filesize)|path-separator|pre(?:-glob)?|regex(?:-size-limit|p)|replace|sortr?|threads|type(?:-(?:add|clear|not))?)$') {
+                    $skipNext = $true
+                }
+                continue
+            }
+            if ($s -cmatch '^-[^-ABCEefgjMmdrtT]*[ef]') { $hasPat = $true }
+            if ($s -cmatch '^-[^-ABCEefgjMmdrtT]*[ABCEefgjMmdrtT]$') { $skipNext = $true }
+        }
+
+        # $skipNext 掃完仍為 true = 結尾吃值選項缺值，rg 必然自行報錯，不可補 '.'（會被吃成選項值、仍無路徑而卡死）；
+        # --version／--help／-V／-h 等資訊旗標不需特判：rg 在處理路徑前即退出，補 '.' 無害或自然 pass-through。
+        if (-not $skipNext -and (($hasPat -and $pos -eq 0) -or (-not $hasPat -and $pos -eq 1))) {
+            $a2 = @($args) + '.'; & $global:__rgExe @a2
+        } elseif ($sawStdin) {
+            & $global:__rgExe @args          # 明確 '-' 路徑 = 使用者指名要繼承的 stdin，原樣轉發
+        } else {
+            # 兜底（閉集合關鍵）：以空管線切斷繼承的 stdin。白名單漏列／未來 rg 新語法造成的誤判，
+            # rg 只會讀到立即 EOF 的空 stdin（exit 1）而非卡死在未送 EOF 的繼承管道；
+            # 有明確路徑時 rg 本就不讀 stdin，此舉零副作用。
+            $null | & $global:__rgExe @args
+        }
+    }
+}
 '@ -replace "`r`n", "`n"
 
 # 兩個 profile 內容相同（版本差異用內部 gate 處理）
