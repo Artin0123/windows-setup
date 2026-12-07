@@ -41,6 +41,19 @@
   - 必選其一：點已選的框不會取消（回復勾選）；點未選的框切換引擎，另一框自動取消。
   - 偵測後：只裝一個 → 自動選它；兩者都裝 → 依 ini（預設 yt-dlp）；都沒裝 → 兩框皆 ✘、下載禁用。
   - ini 鍵為 `engine`，值為 `ytdlp` / `aria2c`（程式內部用一個 bool `UseAria2`）。
+- [x] 調整 15：磁力連結檔案清單（計畫見 docs/magnet-file-list-plan.md）：
+  - aria2c 引擎 + 第一個連結是磁力 → 「格式列表」分頁改列 torrent 內的檔案清單
+    （檔案 / 大小 兩欄、多選純開關，選取寫入 `--select-file=1,3-5,9`；未選取 = 下載全部）。
+  - metadata 用 aria2c 取得（tracker 清單等參數集中在 `Magnet.MetaArgs`），`.torrent` 暫存於
+    `%TEMP%\media-downloader\magnet\<infohash>\`，重複點擊不再連網；啟動時清理超過 24 小時的子資料夾。
+  - 自寫 bencode 解析 `.torrent`：BEP 47 佔位檔（`attr=p` / `.pad` / BitComet 舊式檔名）與符號連結隱藏，
+    索引用 files 陣列原始序號（與 `--select-file` 一致）；解析失敗改用 `aria2c -S` 後備（檔名規則判斷佔位檔）。
+  - `ParseUrls()` 放行 `magnet:`；urls 檔可與 http/https 混用。
+  - aria2c 引擎按下載改用 `GetUrls()`（urls 檔優先，否則連結框），連結一律寫進 %TEMP% 暫存 `-i` 檔
+    （磁力的 `&` 不進 cmd 命令列）；參數列有 `--select-file` 且磁力多於 1 個時先確認。
+  - 連結框與訊息「網址」改稱「連結」；連結來源改變（連結框 / urls 檔編輯器關閉 / 引擎切換）時
+    清單重置並移除 `--select-file`。
+  - 自我測試新增 S1–S13（磁力偵測、bencode、大小格式、`--select-file`、`aria2c -S` 後備解析）。
 
 ## 完成備註
 
