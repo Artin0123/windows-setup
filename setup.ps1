@@ -146,7 +146,7 @@ function Invoke-WindowsSetup {
                     Write-Host '  [略過] 壓縮檔內找不到 codex-proxy 資料夾' -ForegroundColor Yellow
                 } else {
                     # 1. 由 codex-proxy.svg 產生 codex-proxy.ico（編譯期嵌入 exe，執行期 gui.py 亦會載入）
-                    $iconScript = Join-Path $srcDir 'tools\build_icon.py'
+                    $iconScript = Join-Path $srcDir 'build_icon.py'
                     if (Test-Path $iconScript) {
                         & $pyExe $iconScript | Out-Host
                         if ($LASTEXITCODE -ne 0) {
@@ -167,7 +167,7 @@ function Invoke-WindowsSetup {
                     # 3. 僅複製執行期所需檔案（保留既有的 config.json，不清空目標資料夾）
                     New-Item -ItemType Directory -Path $destDir -Force | Out-Null
                     $runtimeFiles = @()
-                    $runtimeFiles += Get-ChildItem $srcDir -Filter '*.py' -File
+                    $runtimeFiles += Get-ChildItem $srcDir -Filter '*.py' -File | Where-Object { $_.Name -ne 'build_icon.py' }
                     $runtimeFiles += Get-Item $exePath
                     $icoPath = Join-Path $srcDir 'codex-proxy.ico'
                     if (Test-Path $icoPath) { $runtimeFiles += Get-Item $icoPath }
