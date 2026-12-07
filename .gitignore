@@ -1,2 +1,4 @@
 *.exe
 *.ini
+media-downloader/config.json
+__pycache__/
