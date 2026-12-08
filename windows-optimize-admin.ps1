@@ -32,38 +32,13 @@ try {
     Write-Host "[1/8] ASR 设置失败 (可能未安装 Defender): $($_.Exception.Message)" -ForegroundColor Red
 }
 
-# --- Defender 排除清單 (pwsh 啟動加速；可重複執行，不累積重複項) ---
-function Get-ScoopRoot {
-    if (-not [string]::IsNullOrWhiteSpace($env:SCOOP)) {
-        return $env:SCOOP.Trim().Replace('/', '\').TrimEnd('\')
-    }
-    foreach ($raw in ($env:PATH -split ';')) {
-        $dir = $raw.Replace('/', '\').Trim(' ', '"', '\')
-        if ($dir.Length -gt 6 -and $dir.EndsWith('\shims', [StringComparison]::OrdinalIgnoreCase) -and [IO.File]::Exists("$dir\scoop.ps1")) {
-            return $dir.Substring(0, $dir.Length - 6)
-        }
-    }
-    $cfg = [IO.Path]::Combine($(if ([string]::IsNullOrWhiteSpace($env:XDG_CONFIG_HOME)) { "$env:USERPROFILE\.config" } else { $env:XDG_CONFIG_HOME }), 'scoop\config.json')
-    if ([IO.File]::Exists($cfg)) {
-        try {
-            $m = [regex]::Match([IO.File]::ReadAllText($cfg, [Text.Encoding]::UTF8), '"root_path"\s*:\s*"((?:[^"\\]|\\.)+)"')
-            if ($m.Success) {
-                $rp = [regex]::Unescape($m.Groups[1].Value).Trim().Replace('/', '\').TrimEnd('\')
-                if ($rp) { return $rp }
-            }
-        } catch {}
-    }
-    return "$env:USERPROFILE\scoop"
-}
-
+# --- Defender 排除清單 (venv / 建置加速；可重複執行，不累積重複項) ---
 try {
     $mp = Get-MpPreference -ErrorAction Stop
-    $procs = @('pwsh.exe', 'powershell.exe') | Where-Object { $mp.ExclusionProcess -notcontains $_ }
-    $paths = @((Get-ScoopRoot), "$env:USERPROFILE\Documents\PowerShell", "$env:USERPROFILE\Documents\WindowsPowerShell") | Where-Object { $mp.ExclusionPath -notcontains $_ }
-    if ($procs -or $paths) {
-        if ($procs) { Add-MpPreference -ExclusionProcess $procs -ErrorAction Stop }
-        if ($paths) { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop }
-        Write-Host "[2/8] Defender 排除清單已更新 (process: $($procs -join ', ')；path: $($paths -join ', '))" -ForegroundColor Green
+    $paths = @("$env:USERPROFILE\uwu") | Where-Object { $mp.ExclusionPath -notcontains $_ }
+    if ($paths) {
+        Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+        Write-Host "[2/8] Defender 排除清單已更新 (path: $($paths -join ', '))" -ForegroundColor Green
     } else {
         Write-Host "[2/8] Defender 排除清單已是最新，跳過。" -ForegroundColor Yellow
     }
