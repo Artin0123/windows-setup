@@ -139,8 +139,8 @@ class E2ESmokeTests(unittest.TestCase):
         batch = {}
         orig = parsing.write_batch_file
 
-        def record(urls):
-            path = orig(urls)
+        def record(urls, **kw):
+            path = orig(urls, **kw)
             batch["path"] = path
             return path
 

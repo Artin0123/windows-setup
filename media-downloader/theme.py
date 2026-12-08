@@ -129,40 +129,33 @@ def apply(root):
     set_icon(root)
 
 
+# 深色文字元件的共用基底（dark_entry / dark_text 同一套：配色改一處即可）
+_DARK_TEXT_BASE = {
+    "bg": ENTRY_BG,
+    "fg": TEXT,
+    "insertbackground": TEXT,          # 游標
+    "selectbackground": ACCENT,        # 選區
+    "selectforeground": SEL_FG,
+    "highlightthickness": 1,
+    "highlightbackground": BORDER,
+    "highlightcolor": ACCENT,
+    "relief": "flat",
+    "font": FONT,
+}
+
+
 def dark_entry(parent, **kw):
     """深色單行輸入框（含游標與選區顏色；原生 tk.Entry 不會自己處理這些）。"""
-    kw.setdefault("bg", ENTRY_BG)
-    kw.setdefault("fg", TEXT)
-    kw.setdefault("insertbackground", TEXT)          # 游標
-    kw.setdefault("selectbackground", ACCENT)        # 選區
-    kw.setdefault("selectforeground", SEL_FG)
-    kw.setdefault("disabledbackground", BG)
-    kw.setdefault("disabledforeground", DIM)
-    kw.setdefault("highlightthickness", 1)
-    kw.setdefault("highlightbackground", BORDER)
-    kw.setdefault("highlightcolor", ACCENT)
-    kw.setdefault("relief", "flat")
-    kw.setdefault("font", FONT)
-    return tk.Entry(parent, **kw)
+    return tk.Entry(parent, **{**_DARK_TEXT_BASE,
+                              "disabledbackground": BG,
+                              "disabledforeground": DIM, **kw})
 
 
 def dark_text(parent, **kw):
-    """深色多行文字框（連結輸入 / 下載日誌共用）。"""
-    kw.setdefault("bg", ENTRY_BG)
-    kw.setdefault("fg", TEXT)
-    kw.setdefault("insertbackground", TEXT)
-    kw.setdefault("selectbackground", ACCENT)
-    kw.setdefault("selectforeground", SEL_FG)
-    kw.setdefault("highlightthickness", 1)
-    kw.setdefault("highlightbackground", BORDER)
-    kw.setdefault("highlightcolor", ACCENT)
-    kw.setdefault("relief", "flat")
-    kw.setdefault("font", FONT)
-    kw.setdefault("wrap", "none")
-    kw.setdefault("padx", px(5))
-    kw.setdefault("pady", px(3))
-    kw.setdefault("undo", False)
-    return tk.Text(parent, **kw)
+    """深色多行文字框（下載日誌用）。"""
+    return tk.Text(parent, **{**_DARK_TEXT_BASE, "wrap": "none",
+                              "padx": px(5), "pady": px(3),
+                              "undo": False, **kw})
 
 
 def scrollbar_visible(widget, first, last):
