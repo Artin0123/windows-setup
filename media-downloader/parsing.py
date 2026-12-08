@@ -7,6 +7,7 @@ import re
 import tempfile
 import unicodedata
 import uuid
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 import magnet
@@ -16,13 +17,21 @@ import magnet
 # 正則若跟著認單引號，UI 的解析與實際切詞就會各說各話
 _FMT_RE = re.compile(
     r"""(?:(?<=\A)|(?<=\s))(?:-f|--format)(?:\s+|=)(?:"[^"]*"|\S+)""")
-# --select-file（aria2c 的檔案索引選取；磁力清單用，支援 = 與空白兩種寫法）
-_SEL_RE = re.compile(
-    r"""(?:(?<=\A)|(?<=\s))--select-file(?:\s+|=)(?:"[^"]*"|\S+)""")
+# --select-file 不走正則：值是純數字區間（無引號需求），token 級讀寫
+# 與 has_option / remove 同一套規則即可，不另養第二套比對系統。
 # 會指定輸出位置的參數（有這些就不自動補 -P；token 級比對，支援 -o"x" / --paths=dir 等寫法）
 _OUT_TOKENS = ("-P", "--paths", "-o", "--output")
 # --select-file 單一區間的上限：1-100000 已展開十萬項，再大就是輸入炸裂，直接忽略
 MAX_SELECT_SPAN = 100000
+
+
+@lru_cache(maxsize=512)
+def _tokens_of(s):
+    """norm + 切詞（帶快取）：同一條參數列在一次操作裡會被反覆查詢
+    （_is_option_on 對每個選項都切一次 cur；每次鍵擊都跑整輪），
+    而 split_args 是逐字元迴圈——快取把整輪降成一次。
+    回 tuple：快取結果不可就地改（呼叫端一律只比較 / 迭代）。"""
+    return tuple(split_args(ArgsText.norm(s)))
 
 
 class ArgsText:
@@ -39,9 +48,10 @@ class ArgsText:
 
     @staticmethod
     def tokens(args):
-        """參數字串 → token 序列（split_args 切詞）。套用判定一律以 token 為準、
-        不做子字串比對：不會誤中引號內的內容，也不受貼近 / = 寫法影響。"""
-        return split_args(ArgsText.norm(args))
+        """參數字串 → token 序列（split_args 切詞；_tokens_of 帶快取）。
+        套用判定一律以 token 為準、不做子字串比對：不會誤中引號內的內容，
+        也不受貼近 / = 寫法影響。"""
+        return _tokens_of(args or "")
 
     @staticmethod
     def contains(hay, needle):
@@ -115,22 +125,41 @@ class ArgsText:
 
     @staticmethod
     def get_select_file(args):
-        m = _SEL_RE.search(args or "")
-        if not m:
-            return ""
-        v = re.sub(r"^--select-file(?:\s+|=)", "", m.group(0))
-        return v.strip('"').strip()
+        """讀 --select-file 的值（token 級：= 與空白兩種寫法都認；沒有回 ""）。"""
+        toks = ArgsText.tokens(args)
+        for i, t in enumerate(toks):
+            if t == "--select-file":
+                return toks[i + 1].strip('"') if i + 1 < len(toks) else ""
+            if t.startswith("--select-file="):
+                return t[len("--select-file="):].strip('"')
+        return ""
 
     @staticmethod
     def set_select_file(args, value):
-        """value 為空 → 移除參數；否則取代（沒有就附加）。"""
-        args = args or ""
-        rep = "--select-file=" + value if value else ""
-        if _SEL_RE.search(args):
-            return ArgsText.norm(_SEL_RE.sub(rep, args, count=1))
-        if not rep:
-            return ArgsText.norm(args)
-        return ArgsText.norm(args + " " + rep)
+        """value 為空 → 移除；否則原位取代第一個 --select-file（沒有就附加在
+        列尾，一律寫成 = 形式）。額外出現處連值一起移除，不留孤兒 token。"""
+        out, done, i = [], False, 0
+        toks = ArgsText.tokens(args)
+        n = len(toks)
+        while i < n:
+            t = toks[i]
+            if t == "--select-file":
+                if not done and value:
+                    out.append("--select-file=" + value)
+                    done = True
+                i += 2                                # 連值 token 一起跳過
+                continue
+            if t.startswith("--select-file="):
+                if not done and value:
+                    out.append("--select-file=" + value)
+                    done = True
+                i += 1
+                continue
+            out.append(t)
+            i += 1
+        if value and not done:
+            out.append("--select-file=" + value)
+        return " ".join(_quote_tok(t) for t in out)
 
     @staticmethod
     def expand_selection(v):
@@ -176,17 +205,25 @@ class ArgsText:
         return ",".join(parts)
 
     @staticmethod
-    def has_option(args, name):
-        """args 是否含選項 name（token 級）：--name 精確 / --name=值 / 短選項貼近 -dx
-        都算；不驗證值。name 需含前導 -（短選項恰好兩碼）。"""
+    def has_token_option(tokens, name):
+        """token 序列是否含選項 name——已切好 argv 的呼叫端直接用這個，
+        不必為了比對再切一次。規則與 has_option 同一套：--name 精確 /
+        --name=值 / 短選項貼近 -dx 都算；不驗證值。
+        name 需含前導 -（短選項恰好兩碼）。"""
         tok = name + "="
         short = len(name) == 2
-        for t in ArgsText.tokens(args):
+        for t in tokens:
             if t == name or t.startswith(tok):
                 return True
             if short and t.startswith(name):
                 return True
         return False
+
+    @staticmethod
+    def has_option(args, name):
+        """args 是否含選項 name（token 級）：--name 精確 / --name=值 / 短選項貼近 -dx
+        都算；不驗證值。name 需含前導 -（短選項恰好兩碼）。"""
+        return ArgsText.has_token_option(ArgsText.tokens(args), name)
 
     @staticmethod
     def has_output_option(args):
@@ -291,11 +328,13 @@ def parse_urls(text):
     return out
 
 
-def write_batch_file(urls, path=None):
-    """把連結寫成 %TEMP% 暫存清單檔（UTF-8 無 BOM、CRLF、一行一個）。
+def write_batch_file(urls, path=None, dir=None):
+    """把連結寫成暫存清單檔（UTF-8 無 BOM、CRLF、一行一個）。
+    path 未指定 → dir 之下（GUI 傳 pid 暫存夾，享有 on_close / atexit /
+    啟動掃描三層清理；都不給才退 %TEMP% 根目錄）。
     yt-dlp 用 --batch-file 讀、aria2c 用 -i 讀；磁力的 & 不會經過命令列解析。"""
     if path is None:
-        path = os.path.join(tempfile.gettempdir(),
+        path = os.path.join(dir or tempfile.gettempdir(),
                             "media-downloader-batch-" + uuid.uuid4().hex + ".txt")
     with open(path, "w", encoding="utf-8", newline="") as f:
         for u in urls:

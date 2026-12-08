@@ -12,6 +12,7 @@ import os
 import queue
 import re
 import shutil
+from collections import deque
 import tempfile
 import threading
 import tkinter as tk
@@ -41,6 +42,10 @@ COL_PAD = theme.px(26)      # 自動欄寬：内容外另加的留白（實測�
 COL_MIN = theme.px(60)      # 自動欄寬下限（避免空欄塌成一線）
 ERR_TAIL_CHARS = 900       # 失敗訊息只引尾端 N 字（夠看到原因、不淹沒日誌）
 MSG_NO_OUTDIR = "位置未設定：請輸入下載位置或按「填入預設」"   # 下載 / 開啓位置同一套文案
+# 這些選項會觸發合併 / 轉檔（缺 ffmpeg 時下載前需確認；token 級判定，
+# 引號內的值不誤中——不再對原始字串掃 regex）
+_FFMPEG_OPTS = ("-x", "--extract-audio", "--merge-output-format",
+                "--recode-video", "--embed-thumbnail")
 RADIO_GAP = theme.px(20)   # 引擎切換鈕之間的區隔（參數列尾，刻意比 GAP 寬）
 
 _TEMP_PREFIX = "media-downloader-"   # 磁力 .torrent 暫存夾名（後接 pid）
@@ -61,7 +66,16 @@ def _sweep_stale_temp():
     except OSError:
         return
     for name in names:
-        tail = name[len(_TEMP_PREFIX):] if name.startswith(_TEMP_PREFIX) else ""
+        if not name.startswith(_TEMP_PREFIX):
+            continue
+        tail = name[len(_TEMP_PREFIX):]
+        if tail.startswith("batch-"):
+            # 舊版寫在 %TEMP% 根目錄的 batch 暫存檔（當機殘留；現已寫進 pid 目錄）
+            try:
+                os.remove(os.path.join(tmp, name))
+            except OSError:
+                pass
+            continue
         if not tail.isdigit() or int(tail) == os.getpid() or _pid_alive(int(tail)):
             continue                     # 自己 / 別的活著實例：不動
         shutil.rmtree(os.path.join(tmp, name), ignore_errors=True)
@@ -194,6 +208,7 @@ class App:
         self.fmt_codes = set()            # 已選的格式 ID / 檔案索引
         self.fmt_magnet = False           # 磁力檔案清單模式
         self.fmt_source = ""              # 清單來源連結（改變即作廢）
+        self._fmt_roles = ()              # 格式表值欄角色（num/unit/norm；欄寬公式用）
         self.torrent_cache = {}           # {infohash: .torrent 路徑}（單次執行期）
         self.job = None
         self._batch_file = None
@@ -202,13 +217,14 @@ class App:
         self._loading = False             # 格式清單載入中
         self._updating = False            # 程式改參數列時的回呼防護
         self.opt_editing = None           # 參數管理編輯中的選項索引（更新模式）
-        self._pending_delete = None       # 刪除確認中：待刪的選項索引（再按一次才刪）
+        self._undo_del = None             # 剛刪除可復原的選項 (idx, item, was_on)：
+                                          # 按「復原」救回；再刪即換成最新的
         self._dl_confirm = None          # 下載確認中：待確認的情境（再按一次下載才繼續；
                                         #   連結 / 參數一變就作廢重算）
         self._links_clean = ""           # 連結框最後一次合法單行内容（多行貼上退回用）
         self._args_clean = ""            # 參數列同上
-        self._urls_memo = (None, [], "")  # urls() 備忘：(鍵, 連結, 讀檔錯誤)——見 urls()
-        self._urls_err = ""               # 最近一次 urls() 的讀檔錯誤（下載時提示用）
+        self._urls_memo = (None, [], "")  # urls() 備忘：(鍵, 連結, 讀檔錯誤)——唯一事實；
+                                          #   錯誤由 _urls_err 屬性讀出，不另存一份
         # 磁力 .torrent 暫存：%TEMP%\media-downloader-<pid>\。三層清理：
         #   on_close（關窗立即清）→ atexit（非 on_close 的結束路徑，如直接 destroy）
         #   → 啟動時 _sweep_stale_temp（當機 / 被砍的殘留；前兩層救不到那條路）
@@ -331,6 +347,14 @@ class App:
             except OSError as ex:
                 self.log("無法儲存設定：%s" % ex)
 
+    def _ensure_temp_root(self):
+        """確保 %TEMP%\\media-downloader-<pid> 存在（batch / .torrent 暫存
+        共用同一個 pid 目錄——三層清理蓋得到，不會在 %TEMP% 根目錄漏檔）。"""
+        try:
+            os.makedirs(self._temp_root, exist_ok=True)
+        except OSError:
+            pass
+
     # ================================================== 分頁 1：格式列表
 
     def _build_tab_formats(self):
@@ -375,6 +399,16 @@ class App:
         else:
             self.tree_formats.configure(show="headings")
             disp = _numeric_columns(headers)
+        # 值欄角色（欄寬公式用）：磁力表固定 Length 拆「數字｜單位」；
+        # yt-dlp 表只有 FILESIZE 拆。角色在這裡一次記下，_autofit_columns
+        # 不再以「表頭空白」回頭猜測（兩處知識一旦不同步就會套錯公式）。
+        roles = []
+        for h, _anchor in disp:
+            if h in _SPLIT_HEADERS:
+                roles += ["num", "unit"]
+            else:
+                roles.append("norm")
+        self._fmt_roles = ("num", "unit") if tree_mode else tuple(roles)
         cols = ["c%d" % i for i in range(len(disp))]
         self.tree_formats.configure(columns=cols)
         # 填滿餘寬的欄（stretch）：餘寬若没被任何欄吃掉，表頭帶與列底色只畫到
@@ -421,46 +455,44 @@ class App:
         欄間隔；表題以完整可見為準（Tk 9 表頭文字兩側内縮 = 2×TEXT_INSET），
         不得裁切。單位欄寬 = 內容 + 一個標準欄間隔、不設下限（下限會造出冗餘空白）。
         樹模式（#0 樹欄）：另加縮排深度 × indent——原生縮排佔的寬度要算進去，
-        否則深層檔名會被截。"""
+        否則深層檔名會被截。配對欄身分由 _fmt_setup_columns 記在 _fmt_roles，
+        不以「表頭空白」猜測；資料以每列一次 item() 取回（比逐欄 tree.set
+        少一個數量級的 Tcl 往返）。"""
+        rows = []                     # 每列一次 item() 呼叫拿齊 text + values
+        stack = deque(tree.get_children(""))   # 含子孫（樹模式的值欄要量全部）
+        while stack:
+            iid = stack.popleft()             # deque：O(1) 出列（list.pop(0) 是 O(n)）
+            rows.append((iid, tree.item(iid)))
+            stack.extend(tree.get_children(iid))
+
         if "tree" in str(tree.cget("show")):
             indent = self._tree_indent()
             w = self._ui_font.measure(tree.heading("#0", "text") or "")
-            stack = list(tree.get_children(""))
-            while stack:
-                iid = stack.pop(0)
+            for iid, item in rows:
                 depth, p = 0, tree.parent(iid)
                 while p:
                     depth += 1
                     p = tree.parent(p)
                 w = max(w, depth * indent
-                        + self._ui_font.measure(tree.item(iid, "text") or ""))
-                stack.extend(tree.get_children(iid))
+                        + self._ui_font.measure(item.get("text") or ""))
             w = max(w + COL_PAD, COL_MIN)
             tree.column("#0", width=w, minwidth=w)
 
         cols = list(tree["columns"])
-        pair = set()        # 「數字｜單位」配對：表題欄 + 右鄰表題留白的單位欄
-        for i in range(len(cols) - 1):
-            if ((tree.heading(cols[i], "text") or "").strip()
-                    and not (tree.heading(cols[i + 1], "text") or "").strip()):
-                pair.add(cols[i])
-                pair.add(cols[i + 1])
-
-        def all_items(node=""):                  # 含子孫（樹模式的值欄要量全部）
-            for iid in tree.get_children(node):
-                yield iid
-                yield from all_items(iid)
-
-        for c in cols:
+        roles = self._fmt_roles if tree is self.tree_formats else ()
+        for i, c in enumerate(cols):
+            role = roles[i] if i < len(roles) else "norm"
             head_w = self._ui_font.measure(tree.heading(c, "text") or "")
             data_w = 0
-            for iid in all_items():
-                data_w = max(data_w, self._ui_font.measure(tree.set(iid, c) or ""))
-            if c in pair and head_w:
+            for _iid, item in rows:
+                vals = item.get("values") or ()
+                v = vals[i] if i < len(vals) else None
+                data_w = max(data_w, self._ui_font.measure("" if v is None else str(v)))
+            if role == "num":
                 # 數字欄：與前欄的間隔 = 一個標準欄間隔；表題兩側内縮 2×TEXT_INSET
                 # 也要完整放得下（少給會裁字）
                 w = max(data_w + COL_PAD, head_w + 2 * theme.TEXT_INSET)
-            elif c in pair:
+            elif role == "unit":
                 # 單位欄：內容 + 一個標準欄間隔，不設下限
                 w = data_w + COL_PAD
             else:
@@ -630,11 +662,7 @@ class App:
         self.fmt_magnet = False
         self.fmt_source = url
         self.var_fmt_status.set("共 %d 個格式" % len(items))
-        stale = parsing.ArgsText.get_format(self.var_args.get())
-        if stale:                  # 舊 -f 指向别的來源：清掉且讓使用者知道（欄位內容有變）
-            self.log("已清除先前的 -f %s（清單來源已換，舊格式代碼失效）" % stale)
-        self._set_args(parsing.ArgsText.set_format(self.var_args.get(), ""))
-        self._refresh_fmt_selection()
+        self._accept_list_args(magnet_mode=False)   # 殘留 -f 清除（收尾共用）
 
     def _load_magnet(self, url):
         self._begin_load(url, "取得磁力資訊中…（通常 5～30 秒）")
@@ -647,10 +675,7 @@ class App:
             err, timed_out, code = "", False, 0
             if ti is None:
                 # 沒有快取或快取壞掉 → 重新抓一份（aria2c 會直接覆寫 <hash>.torrent）
-                try:
-                    os.makedirs(self._temp_root, exist_ok=True)
-                except OSError:
-                    pass
+                self._ensure_temp_root()
                 argv = ([exe] + parsing.split_args(magnet.META_ARGS)
                         + ["-d", self._temp_root, url])
                 started, code, so, se, timed_out = runner.run_cmd(argv, timeout=60)
@@ -671,6 +696,21 @@ class App:
         out = [ln for ln in (s or "").replace("\r", "").split("\n")
                if ln.strip() and "DHT routing table" not in ln]
         return "\n".join(out)
+
+    def _accept_list_args(self, magnet_mode):
+        """清單換了來源：移除上一份清單殘留的選取（-f / --select-file）並讓
+        使用者知道（欄位內容有變）；選取同步清空。兩個載入收尾共用同一套。"""
+        if magnet_mode:
+            what = "--select-file"
+            stale = parsing.ArgsText.get_select_file(self.var_args.get())
+            self._set_args(parsing.ArgsText.set_select_file(self.var_args.get(), ""))
+        else:
+            what = "-f"
+            stale = parsing.ArgsText.get_format(self.var_args.get())
+            self._set_args(parsing.ArgsText.set_format(self.var_args.get(), ""))
+        if stale:
+            self.log("已清除先前的 %s %s（清單來源已換）" % (what, stale))
+        self._refresh_fmt_selection()
 
     def _finish_list_magnet(self, url, ti, timed_out, code, err):
         if not self._load_done(url, engine=config.ENGINE_ARIA2):
@@ -707,11 +747,7 @@ class App:
             stat += "共 %d 個檔案、合計 %s（未選取 = 下載全部）" % (
                 len(self.fmt_items), magnet.format_size(ti.total_length))
             self.var_fmt_status.set(stat)
-            stale = parsing.ArgsText.get_select_file(self.var_args.get())
-            if stale:              # 上一份清單的殘留選取：清掉且讓使用者知道（欄位內容有變）
-                self.log("已清除先前的 --select-file %s（清單來源已換）" % stale)
-            self._set_args(parsing.ArgsText.set_select_file(self.var_args.get(), ""))
-            self._refresh_fmt_selection()
+            self._accept_list_args(magnet_mode=True)   # 殘留 --select-file 清除
             return
         if timed_out:
             self.var_fmt_status.set("取得磁力資訊逾時（可能沒有來源），可再點一次重試")
@@ -727,8 +763,8 @@ class App:
         f.rowconfigure(2, weight=1)         # 表格吃剩餘高（按鈕列與編輯列在上方）
         f.columnconfigure(0, weight=1)
 
-        # 按鈕列（左上）：新增 / 編輯（編輯中變「儲存」）/ 刪除 靠左，
-        # 右邊文字提示（取代彈窗）
+        # 按鈕列（左上）：新增（編輯中變「取消」）/ 編輯（編輯中變「儲存」）/
+        # 刪除（刪除後變「復原」）——詳見 _update_opt_btns；右邊文字提示（取代彈窗）
         btns = ttk.Frame(f)
         btns.grid(row=0, column=0, sticky="ew", pady=(0, GAP))
         btns.columnconfigure(1, weight=1)
@@ -736,28 +772,26 @@ class App:
         box.grid(row=0, column=0, sticky="w")
         self.btn_opt_add = ttk.Button(box, text="新增", command=self.on_option_add)
         self.btn_opt_add.grid(row=0, column=0, padx=(0, GAP))
-        self.btn_opt_edit = ttk.Button(box, text="編輯", command=self.on_option_edit)
-        self.btn_opt_edit.grid(row=0, column=1, padx=(0, GAP))
-        self.btn_opt_del = ttk.Button(box, text="刪除", command=self.on_option_delete)
-        self.btn_opt_del.grid(row=0, column=2)
+        self.btn_opt_mid = ttk.Button(box, text="編輯", command=self.on_option_mid)
+        self.btn_opt_mid.grid(row=0, column=1, padx=(0, GAP))
+        self.btn_opt_act = ttk.Button(box, text="刪除", command=self.on_option_act)
+        self.btn_opt_act.grid(row=0, column=2)
         self.var_opt_hint = tk.StringVar(value="")
         ttk.Label(btns, textvariable=self.var_opt_hint, style="Dim.TLabel"
                   ).grid(row=0, column=1, sticky="w", padx=(GAP, 0))
 
-        # 內嵌編輯列（按鈕列下方）：名稱 + 參數（「編輯」載入選中列後按鈕變「儲存」；
-        # 「新增」一律加新項目）
+        # 內嵌編輯列（按鈕列下方）：名稱 + 參數（「編輯」載入選中列後同一顆變
+        # 「儲存」、「新增」變「取消」；放棄編輯後再按才是新增）
         edit = ttk.Frame(f)
         edit.grid(row=1, column=0, sticky="ew", pady=(0, GAP))
         edit.columnconfigure(1, weight=1)
         edit.columnconfigure(3, weight=3)
         ttk.Label(edit, text="名稱").grid(row=0, column=0, padx=(0, GAP))
         self.var_opt_name = tk.StringVar()
-        self.var_opt_name.trace_add("write", self._on_opt_fields_changed)
         self.ent_opt_name = theme.dark_entry(edit, textvariable=self.var_opt_name)
         self.ent_opt_name.grid(row=0, column=1, sticky="ew", padx=(0, GAP))
         ttk.Label(edit, text="參數").grid(row=0, column=2, padx=(0, GAP))
         self.var_opt_args = tk.StringVar()
-        self.var_opt_args.trace_add("write", self._on_opt_fields_changed)
         self.ent_opt_args = theme.dark_entry(edit, textvariable=self.var_opt_args)
         self.ent_opt_args.grid(row=0, column=3, sticky="ew")
 
@@ -778,7 +812,6 @@ class App:
         self.tree_options.bind("<Button-1>", self._lock_columns)
         self.tree_options.bind("<Motion>", self._lock_columns_motion)
         self.tree_options.bind("<ButtonRelease-1>", self._on_options_click)
-        self.tree_options.bind("<<TreeviewSelect>>", self._on_options_select)
         return f
 
     def _refill_options(self):
@@ -821,18 +854,6 @@ class App:
                 return False
         return True
 
-    def _on_options_select(self, _event):
-        """選取變動：刪除的等待確認狀態跟著選取走——選了别的列就作廢
-        （提示清空、編輯鈕從「取消」還原「編輯」）。"""
-        if self._pending_delete is None:
-            return
-        sel = self.tree_options.selection()
-        cur = self.tree_options.index(sel[0]) if sel else None
-        if cur != self._pending_delete:
-            self._pending_delete = None
-            self.btn_opt_edit.configure(text="編輯")
-            self._hint("")
-
     def _on_options_click(self, event):
         iid = self.tree_options.identify_row(event.y)
         if iid:
@@ -865,13 +886,12 @@ class App:
         self.var_opt_hint.set(text)
 
     def _exit_edit_mode(self):
-        """離開編輯模式：按鈕還原「編輯」，第三顆鈕標題一併同步。"""
+        """離開編輯模式：按鈕標題交回 _update_opt_btns 依狀態還原。"""
         self.opt_editing = None
-        self.btn_opt_edit.configure(text="編輯")
-        self._update_del_btn()
+        self._update_opt_btns()
 
     def _save_option(self, name, args, idx=None):
-        """新增（idx=None）/ 覆寫（idx=指定）一個選項：驗證、重複檢查、存檔、清編輯列。
+        """新增（idx=None）/ 覆寫（idx=指定）一個選項：驗證、存檔、清編輯列。
         回傳 None = 成功；字串 = 擋下原因（提示用）。新增與儲存共用同一套流程。"""
         if not name or not args:
             return "名稱與參數都要填寫"
@@ -884,45 +904,42 @@ class App:
         else:
             self.cfg["options"][idx] = item
         self._save_cfg()
-        self._pending_delete = None
         self.var_opt_name.set("")
         self.var_opt_args.set("")
         return None
 
     def on_option_add(self):
-        """新增：一律加新項目後清空編輯列（編輯中按新增 = 離開編輯模式再加）；
-        與既有項目完全相同（名稱 + 參數）則擋下，避免編輯列殘留內容重複存入。"""
+        """第一顆鈕兩個名：編輯中 =「取消」放棄編輯（清欄＋離開編輯模式，
+        項目不動）；平時 =「新增」把欄位內容存成新項目，與既有項目完全相同
+        （名稱 + 參數）則擋下，避免重複存入。"""
+        if self.opt_editing is not None:            # 編輯中 → 這顆是「取消」
+            self._exit_edit_mode()
+            self.var_opt_name.set("")
+            self.var_opt_args.set("")
+            self._hint("已取消編輯")
+            return
         name = self.var_opt_name.get().strip()
         err = self._save_option(name, parsing.ArgsText.norm(self.var_opt_args.get()))
         if err:
             self._hint("%s，沒有新增" % err)
             return
-        self._exit_edit_mode()
         self._hint("已新增「%s」" % name)
         self._refill_options()
 
-    def on_option_edit(self):
-        """同一顆按鈕多種角色：編輯中是「儲存」→ 存回該項目；刪除的等待確認中
-        是「取消」→ 解除等待狀態；平時「編輯」→ 載入選中列進入編輯模式（按鈕變「儲存」）。"""
-        if self.opt_editing is not None:
-            idx = self.opt_editing
-            if idx >= len(self.cfg["options"]):    # 等待期間清單變短：直接離開編輯模式
-                self._exit_edit_mode()
-                return
+    def on_option_mid(self):
+        """中間那顆兩個名：編輯中 =「儲存」——按一次就存回（重複項擋下）；
+        平時 =「編輯」載入選中列進入編輯模式（第一顆變「取消」）。"""
+        if self.opt_editing is not None:               # 這顆是「儲存」
             name = self.var_opt_name.get().strip()
             err = self._save_option(name,
-                                    parsing.ArgsText.norm(self.var_opt_args.get()), idx)
+                                    parsing.ArgsText.norm(self.var_opt_args.get()),
+                                    self.opt_editing)
             if err:
                 self._hint("%s，沒有儲存" % err)
                 return
             self._exit_edit_mode()
             self._hint("已儲存「%s」" % name)
             self._refill_options()
-            return
-        if self._pending_delete is not None:   # 刪除等待確認中 → 這顆是「取消」
-            self._pending_delete = None
-            self.btn_opt_edit.configure(text="編輯")
-            self._hint("已取消刪除")
             return
         sel = self.tree_options.selection()
         if not sel:
@@ -931,47 +948,44 @@ class App:
         idx = self.tree_options.index(sel[0])
         o = self.cfg["options"][idx]
         self.opt_editing = idx
-        self._pending_delete = None
         self.var_opt_name.set(o["name"])
         self.var_opt_args.set(o["args"])
-        self.btn_opt_edit.configure(text="儲存")
+        self._update_opt_btns()
         self._hint("正在編輯「%s」，完成後按「儲存」" % o["name"])
         self.ent_opt_name.focus_set()
         self.ent_opt_name.select_range(0, "end")
 
-    def _on_opt_fields_changed(self, *_):
-        """名稱 / 參數框變動 → 同步第三顆鈕標題（取消 / 清空 / 刪除）。"""
-        self._update_del_btn()
+    def _update_opt_btns(self):
+        """三顆鈕標題同步：編輯中＝「取消｜儲存｜刪除」；刪除後（可復原）＝
+        「新增｜編輯｜復原」；平時＝「新增｜編輯｜刪除」。"""
+        editing = self.opt_editing is not None
+        self.btn_opt_add.configure(text="取消" if editing else "新增")
+        self.btn_opt_mid.configure(text="儲存" if editing else "編輯")
+        self.btn_opt_act.configure(text="復原" if self._undo_del and not editing
+                                  else "刪除")
 
-    def _update_del_btn(self):
-        """第三顆鈕標題：編輯中「取消」；没編輯但編輯列有草稿「清空」；
-        否則「刪除」。"""
-        if self.opt_editing is not None:
-            self.btn_opt_del.configure(text="取消")
-        elif (self.var_opt_name.get().strip()
-                or self.var_opt_args.get().strip()):
-            self.btn_opt_del.configure(text="清空")
-        else:
-            self.btn_opt_del.configure(text="刪除")
-
-    def on_option_delete(self):
-        """第三顆鈕依狀態分流：編輯中 =「取消」放棄編輯（清欄＋離開編輯模式）；
-        没編輯但編輯列有草稿 =「清空」清欄位；都不成立 =「刪除」（免彈窗）：
-        第一次按 → 左側提示確認；同一列再按一次 → 真的刪除。
-        只刪項目不動編輯列；被刪的恰是編輯中那列才清空編輯列（編輯目標没了）。"""
-        if self.opt_editing is not None:
-            self._exit_edit_mode()
-            self.var_opt_name.set("")
-            self.var_opt_args.set("")
-            self._pending_delete = None
-            self._hint("已取消編輯")
-            return
-        if (self.var_opt_name.get().strip()
-                or self.var_opt_args.get().strip()):
-            self.var_opt_name.set("")
-            self.var_opt_args.set("")
-            self._pending_delete = None
-            self._hint("已清空編輯列")
+    def on_option_act(self):
+        """第三顆鈕兩個名：刪除後 =「復原」把剛刪的項目救回（原索引、已
+        套用參數補回；編輯中收起來，放棄編輯後可按）；平時（含編輯中）=
+        「刪除」直接刪除選中項（已套用參數一併移除；刪到編輯中的項目 =
+        一併離開編輯）。"""
+        if self.opt_editing is None and self._undo_del is not None:
+            idx, item, was_on = self._undo_del     # 這顆是「復原」
+            self._undo_del = None
+            self.cfg["options"].insert(min(idx, len(self.cfg["options"])), item)
+            if was_on:
+                a = self.var_args.get()
+                if parsing.ArgsText.get_format(item["args"]):
+                    a = parsing.ArgsText.set_format(a, "")
+                a = parsing.ArgsText.move_format_first(
+                    parsing.ArgsText.add(a, item["args"]))
+                # 裸 set（不走 _set_args 防護）：讓 _on_args_changed 的 trace 跑到，
+                # 參數管理高亮才會同步
+                self.var_args.set(parsing.ArgsText.norm(a))
+            self._save_cfg()
+            self._refill_options()
+            self._update_opt_btns()
+            self._hint("已復原「%s」" % item["name"])
             return
         sel = self.tree_options.selection()
         if not sel:
@@ -979,25 +993,25 @@ class App:
             return
         idx = self.tree_options.index(sel[0])
         o = self.cfg["options"][idx]
-        if self._pending_delete != idx:
-            self._pending_delete = idx
-            self.btn_opt_edit.configure(text="取消")   # 等待確認中：編輯鈕變「取消」
-            self._hint("再按一次「刪除」確定刪除「%s」" % o["name"])
-            return
-        self._set_args(parsing.ArgsText.remove(self.var_args.get(), o["args"]))
+        was_on = self._is_option_on(o)
+        if was_on:
+            self._set_args(parsing.ArgsText.remove(self.var_args.get(), o["args"]))
         del self.cfg["options"][idx]
         self._save_cfg()
-        self._pending_delete = None
-        self.btn_opt_edit.configure(text="編輯")   # 刪掉了：還原
-        if self.opt_editing is not None:
+        self._undo_del = (idx, o, was_on)
+        if self.opt_editing is not None:           # 刪到編輯目標：狀態跟上
             if self.opt_editing == idx:
                 self._exit_edit_mode()
                 self.var_opt_name.set("")
                 self.var_opt_args.set("")
             elif self.opt_editing > idx:
-                self.opt_editing -= 1          # 前面少一項，編輯目標索引前移
-        self._hint("已刪除「%s」" % o["name"])
+                self.opt_editing -= 1              # 前面少一項，編輯目標前移
         self._refill_options()
+        self._update_opt_btns()
+        if self.opt_editing is None:
+            self._hint("已刪除「%s」，可按「復原」救回" % o["name"])
+        else:                                      # 編輯中：復原鈕收著，提示不提
+            self._hint("已刪除「%s」" % o["name"])
 
     # ================================================== 分頁 3：下載日誌
 
@@ -1074,8 +1088,10 @@ class App:
         → 讀檔內的連結清單；否則直接當連結字串解析（可空白分隔多個）。
         被引號包住的整段連結也先剝引號再試。
         結果備忘（連結框每敲一鍵、收尾比對都會叫這裡，不能每次重讀檔）：
-        清單檔以 (路徑, mtime, 大小) 為鍵——檔案換內容自動失效；
-        直接解析以輸入文字為鍵（純函數，永不過期）。讀檔失敗記進 _urls_err。"""
+        清單檔以 (路徑, mtime, 大小) 為鍵——檔案換內容自動失效；stat 失敗時退
+        (路徑,) 為鍵（型別刻意不同於 stat 鍵，永不誤中）；直接解析以輸入文字
+        為鍵（純函數，永不過期）。備忘三元組 (鍵, 連結, 錯誤) 是唯一事實：
+        錯誤由 _urls_err 屬性讀出，不另存一份手動同步。"""
         text = self.var_links.get()
         p = self.links_file()
         if p:
@@ -1086,27 +1102,29 @@ class App:
             except OSError:
                 pass
             if key is not None and self._urls_memo[0] == key:
-                self._urls_err = self._urls_memo[2]
                 return self._urls_memo[1]
             try:
                 with open(p, "r", encoding="utf-8-sig", errors="replace") as f:
                     res, err = parsing.parse_urls(f.read()), ""
             except OSError as ex:
                 res, err = [], "無法讀取清單檔：%s" % ex
-            if key is not None:
-                self._urls_memo = (key, res, err)
-            self._urls_err = err
+            self._urls_memo = (key if key is not None else (p,), res, err)
             return res
         if self._urls_memo[0] == text:
-            self._urls_err = self._urls_memo[2]
             return self._urls_memo[1]
         for c in self._path_candidates(text):
             res = parsing.parse_urls(c)
             if res:
-                self._urls_memo, self._urls_err = (text, res, ""), ""
+                self._urls_memo = (text, res, "")
                 return res
-        self._urls_memo, self._urls_err = (text, [], ""), ""
+        self._urls_memo = (text, [], "")
         return []
+
+    @property
+    def _urls_err(self):
+        """最近一次 urls() 的讀檔錯誤（下載時提示用；讀 _urls_memo 第三欄，
+        urls() 剛跑完時必與本次輸入一致——不再另存一份靠紀律同步）。"""
+        return self._urls_memo[2]
 
     def first_link(self):
         u = self.urls()
@@ -1128,17 +1146,10 @@ class App:
         之後：來源連結變了 → 清單作廢、移除 --select-file；下載確認作廢。
         沒載入任何清單時走輕量路徑——不解析連結（urls() 會打磁碟），
         只同步欄位與清 aria2c 殘留的 --select-file。"""
-        text = self.var_links.get()
-        if "\r" in text or "\n" in text:
-            t = text.strip()
-            if "\r" in t or "\n" in t:        # 換行在中間：單行框放不下，整份退回
-                self.var_links.set(self._links_clean)
-                self._set_status("已忽略多行貼上：多筆連結請存成 .txt，再輸入清單檔路徑",
-                                 theme.ERR)
-            else:                            # 只有外圍換行 / 空白 → 修剪後照收
-                self.var_links.set(t)
+        if self._reject_multiline(self.var_links, self._links_clean,
+                                 "已忽略多行貼上：多筆連結請存成 .txt，再輸入清單檔路徑"):
             return          # set 再觸發本回呼一次，之後走正常流程
-        self._links_clean = text
+        self._links_clean = self.var_links.get()
         self._dl_confirm = None
         if not self.fmt_items and not self.fmt_source:
             a = self.var_args.get()
@@ -1148,6 +1159,22 @@ class App:
             return
         if self.first_link() != self.fmt_source:
             self._reset_formats()
+
+    def _reject_multiline(self, var, clean, msg):
+        """單行 Entry 紀律（連結 / 參數兩框共用同一套）：多行貼上整份退回——
+        換行不是空白，不把使用者的輸入重寫成另一個樣子；只有外圍的換行 /
+        空白會修剪（複製連結常帶尾換行）。退回時狀態列提示（msg）。
+        回 True = 已重設 var（write 回呼會再跑一次，之後走正常流程）。"""
+        text = var.get()
+        if "\r" not in text and "\n" not in text:
+            return False
+        t = text.strip()
+        if "\r" in t or "\n" in t:        # 換行在中間：單行框放不下，整份退回
+            var.set(clean)
+            self._set_status(msg, theme.ERR)
+        else:                            # 只有外圍換行 / 空白 → 修剪後照收
+            var.set(t)
+        return True
 
     def _set_args(self, text):
         """程式改參數列（防護回呼；使用者手改不走這裡）。
@@ -1165,16 +1192,10 @@ class App:
         if self._updating:
             self._args_clean = self.var_args.get()   # 程式寫入必為單行，照樣記下
             return
-        text = self.var_args.get()
-        if "\r" in text or "\n" in text:
-            t = text.strip()
-            if "\r" in t or "\n" in t:        # 換行在中間 → 整份退回原内容
-                self.var_args.set(self._args_clean)
-                self._set_status("已忽略多行貼上：參數列是單行", theme.ERR)
-            else:                            # 只有外圍換行 / 空白 → 修剪後照收
-                self.var_args.set(t)
+        if self._reject_multiline(self.var_args, self._args_clean,
+                                 "已忽略多行貼上：參數列是單行"):
             return          # set 再觸發本回呼一次，之後走正常流程
-        self._args_clean = text
+        self._args_clean = self.var_args.get()
         self._dl_confirm = None
         if self.fmt_items:
             if self.fmt_magnet:
@@ -1222,9 +1243,8 @@ class App:
         if engine == config.ENGINE_YTDLP:
             # 合併 / 轉檔需要 ffmpeg：缺裝時提示確認（防呆）
             fmt = parsing.ArgsText.get_format(args)
-            needs = ("+" in fmt or re.search(
-                r"(^|\s)(-x|--extract-audio|--merge-output-format|--recode-video"
-                r"|--embed-thumbnail)(\s|$)", args) is not None)
+            needs = ("+" in fmt or any(
+                parsing.ArgsText.has_option(args, o) for o in _FFMPEG_OPTS))
             if needs and not self.tools.get("ffmpeg"):
                 confirm = ("ffmpeg",
                            "未偵測到 ffmpeg，合併/轉檔可能失敗；再按一次「下載」繼續")
@@ -1257,8 +1277,9 @@ class App:
         # 磁力若已有快取 .torrent → 直接換成檔案路徑交給 aria2c（省去再等 DHT）
         dl_urls = (runner.apply_torrent_cache(urls, self.torrent_cache)
                    if engine == config.ENGINE_ARIA2 else urls)
+        self._ensure_temp_root()          # batch 與 .torrent 同一個 pid 目錄
         try:
-            batch = parsing.write_batch_file(dl_urls)
+            batch = parsing.write_batch_file(dl_urls, dir=self._temp_root)
         except OSError as ex:
             self._set_status("無法建立連結清單暫存檔（詳見下載日誌）", theme.ERR)
             self.log("✖ 無法建立連結清單暫存檔：%s" % ex)

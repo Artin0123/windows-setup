@@ -3,6 +3,7 @@
 DownloadJob 只管行程與 queue 事件，不曉得 Tk 存在；GUI 以 root.after 輪詢 queue 取事件。
 依賴方向：runner → config / parsing / magnet（引擎字串一律用 config.ENGINE_*，不重複字面值）。
 砍行程統一走 kill_tree（taskkill /T /F 收整棵樹）：逾時與取消同一套語義，不留孤兒。
+選項存在判定一律 parsing.ArgsText.has_token_option（同一套規則，不各自手寫 any）。
 """
 import codecs
 import os
@@ -10,6 +11,7 @@ import queue
 import shutil
 import subprocess
 import threading
+from collections import namedtuple
 
 import config
 import magnet
@@ -19,6 +21,10 @@ CREATE_NO_WINDOW = 0x08000000
 _DEVNULL = subprocess.DEVNULL
 READ_CHUNK = 65536                 # 串流讀取區塊（64 KiB：syscall 少、切行及時）
 STREAM_CAP = 4 * 1024 * 1024       # 無 \r/\n 時的強制切行上限（再大會撐爆 queue 與 UI）
+
+
+# 同步命令結果（欄位有名，不再靠位置解包猜語意）
+CmdResult = namedtuple("CmdResult", "started code stdout stderr timed_out")
 
 
 def find_tool(name):
@@ -38,7 +44,7 @@ def ensure_encoding(argv):
     PyInstaller 打包的 yt-dlp 無視 PYTHONIOENCODING，會以 ANSI 代碼頁（如 GBK）
     輸出 → 中文日誌亂碼。--encoding 只影響主控台輸出、不影響落地檔名；
     使用者已指定者不加（尊重其設定）。"""
-    if any(a == "--encoding" or a.startswith("--encoding=") for a in argv):
+    if parsing.ArgsText.has_token_option(argv, "--encoding"):
         return argv
     return argv + ["--encoding", "utf-8"]
 
@@ -61,27 +67,27 @@ def kill_tree(proc):
 
 def run_cmd(argv, timeout):
     """同步執行一個命令（供 yt-dlp -F 與 aria2c 取磁力 metadata 用），stdout/stderr 以
-    UTF-8 寬鬆解碼。回 (started, code, so, se, timed_out)；逾時砍掉整棵行程樹。
-    timeout 必營：同步命令沒有合理的預設久等，兩個呼叫端各自明訂。"""
+    UTF-8 寬鬆解碼。回 CmdResult(started, code, stdout, stderr, timed_out)；
+    逾時砍掉整棵行程樹。timeout 必營：同步命令沒有合理的預設久等，兩個呼叫端各自明訂。"""
     e = dict(os.environ)
     e["PYTHONIOENCODING"] = "utf-8"
     try:
         p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              stdin=_DEVNULL, env=e, creationflags=CREATE_NO_WINDOW)
     except OSError:
-        return False, -1, "", "", False
+        return CmdResult(False, -1, "", "", False)
     try:
         so, se = p.communicate(timeout=timeout)
-        return (True, p.returncode, so.decode("utf-8", "replace"),
-                se.decode("utf-8", "replace"), False)
+        return CmdResult(True, p.returncode, so.decode("utf-8", "replace"),
+                          se.decode("utf-8", "replace"), False)
     except subprocess.TimeoutExpired:
         kill_tree(p)          # 樹狀收尾：只砍直接子行程會留下孫行程孤兒
         try:
             so, se = p.communicate(timeout=5)
         except Exception:
             so, se = b"", b""
-        return (True, p.returncode, so.decode("utf-8", "replace"),
-                se.decode("utf-8", "replace"), True)
+        return CmdResult(True, p.returncode, so.decode("utf-8", "replace"),
+                         se.decode("utf-8", "replace"), True)
 
 
 def build_cmd(engine, exe, args, out_dir, batch_file):
@@ -100,8 +106,7 @@ def build_cmd(engine, exe, args, out_dir, batch_file):
             argv += ["-P", out_dir]
         argv += ["--batch-file", batch_file]
     elif engine == config.ENGINE_ARIA2:
-        if not any(a == "--summary-interval" or a.startswith("--summary-interval=")
-                   for a in argv):
+        if not parsing.ArgsText.has_token_option(argv, "--summary-interval"):
             argv += ["--summary-interval=1"]
         if not (parsing.ArgsText.has_option(args, "-d")
                 or parsing.ArgsText.has_option(args, "--dir")):
@@ -114,11 +119,12 @@ def build_cmd(engine, exe, args, out_dir, batch_file):
 
 def apply_torrent_cache(urls, cache):
     """磁力若已有快取的 .torrent，直接換成檔案路徑交給 aria2c（省去再等 DHT）。
-    cache：{infohash: .torrent 路徑}；空集合照原樣回傳清單複本。"""
+    cache：{infohash: .torrent 路徑}；None / 空集合照原樣回傳清單複本。"""
+    cache = cache or {}
     out = []
     for u in urls or []:
         h = magnet.info_hash(u)
-        out.append(cache.get(h, u) if h and cache else u)
+        out.append(cache.get(h, u) if h else u)
     return out
 
 

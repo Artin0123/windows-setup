@@ -80,10 +80,7 @@ def parse_output_dir(s):
     s = os.path.expandvars(s)
     if not os.path.isabs(s):
         return None
-    try:
-        return os.path.normpath(s)
-    except (OSError, ValueError):
-        return s
+    return os.path.normpath(s)
 
 
 def normalize(data):

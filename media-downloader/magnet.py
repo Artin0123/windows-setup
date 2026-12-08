@@ -29,7 +29,7 @@ META_ARGS = (
 
 def is_magnet(url):
     """是否為支援的磁力連結（40 hex 或 32 base32 infohash）。"""
-    return bool(url) and _RE.match((url or "").strip()) is not None
+    return bool(url) and _RE.match(url.strip()) is not None
 
 
 def info_hash(url):

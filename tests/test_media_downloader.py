@@ -1028,38 +1028,43 @@ class GuiStage3Tests(unittest.TestCase):
         self.assertEqual(app.var_args.get(), "-f bestaudio --write-thumbnail")
 
     def test_option_add_after_edit_no_duplicate(self):
-        """編輯載入後沒改內容直接按「新增」→ 不產生重複項，留在編輯模式提示。"""
+        """編輯中第一顆鈕變「取消」：按了 = 放棄編輯（載入內容不會被當成
+        新項目加進去）；放棄後欄位已清空，再填再按才是「新增」。"""
         app = self.make_app()
         app.tree_options.selection_set(app.tree_options.get_children()[0])
-        app.on_option_edit()
+        app.on_option_mid()
         n = len(app.cfg["options"])
-        app.on_option_add()
-        self.assertEqual(len(app.cfg["options"]), n)          # 沒有多出相同項
-        self.assertIn("相同", app.var_opt_hint.get())
-        self.assertEqual(app.btn_opt_edit.cget("text"), "儲存")  # 仍留編輯模式
-        # 改了名稱再新增 → 可以
+        self.assertEqual(app.btn_opt_add.cget("text"), "取消")
+        app.on_option_add()                     # 編輯中 → 這顆是「取消」
+        self.assertEqual(len(app.cfg["options"]), n)          # 沒有加任何項
+        self.assertEqual(app.var_opt_name.get(), "")          # 欄位清空
+        self.assertIsNone(app.opt_editing)
+        self.assertIn("已取消編輯", app.var_opt_hint.get())
+        self.assertEqual(app.btn_opt_add.cget("text"), "新增")
+        # 放棄後填新內容 → 新增
         app.var_opt_name.set("新項目")
+        app.var_opt_args.set("-f bestaudio")
         app.on_option_add()
         self.assertEqual(app.cfg["options"][-1],
                          {"name": "新項目", "args": "-f bestaudio"})
-        self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")   # 已離開編輯模式
+        self.assertEqual(app.btn_opt_mid.cget("text"), "編輯")
 
     def test_option_save_blocks_duplicate(self):
         """儲存時改成跟其他項完全一樣（名稱+參數）→ 擋下；原樣不變的儲存不擋。"""
         app = self.make_app()
         app.tree_options.selection_set(app.tree_options.get_children()[0])
-        app.on_option_edit()
+        app.on_option_mid()
         app.var_opt_name.set("最佳視訊和音訊")
         app.var_opt_args.set("bestvideo+bestaudio/best")     # 與項目 1 完全相同
-        app.on_option_edit()                                  # 這次是「儲存」
+        app.on_option_mid()                                  # 這次是「儲存」：驗證就擋下
         self.assertIn("相同", app.var_opt_hint.get())
         self.assertEqual(app.cfg["options"][0]["name"], "僅最佳音訊")   # 沒被改掉
         self.assertEqual(app.cfg["options"][0]["args"], "-f bestaudio")
-        # 原樣儲存（內容沒變）→ 不擋（乾淨情境驗：載入後直接按「儲存」）
+        # 原樣儲存（內容沒變）→ 不擋：按一次就存
         app2 = self.make_app()
         app2.tree_options.selection_set(app2.tree_options.get_children()[0])
-        app2.on_option_edit()                                  # 載入項目 0
-        app2.on_option_edit()                                  # 原樣按「儲存」
+        app2.on_option_mid()                                  # 載入項目 0
+        app2.on_option_mid()                                  # 按一次「儲存」即存
         self.assertIn("已儲存", app2.var_opt_hint.get())
         self.assertEqual(app2.cfg["options"][0],
                          {"name": "僅最佳音訊", "args": "-f bestaudio"})
@@ -1167,24 +1172,27 @@ class GuiStage3Tests(unittest.TestCase):
         self.assertIn("無法開啟位置", app.txt_log.get("1.0", "end"))
 
     def test_option_edit_becomes_save_and_updates(self):
-        """「編輯」載入選中列後變「儲存」；再按一次存回。沒選取 → 左側提示不彈窗。"""
+        """「編輯」載入選中列後最右那顆變「儲存」；按一次就存回。沒選取 → 左側提示不彈窗。"""
         app = self.make_app()
         app.tree_options.selection_set(app.tree_options.get_children()[0])
-        app.on_option_edit()                     # 載入 → 按鈕變「儲存」
+        app.on_option_mid()                      # 載入 → 同一顆變「儲存」、第一顆變「取消」
         self.assertEqual(app.opt_editing, 0)
-        self.assertEqual(app.btn_opt_edit.cget("text"), "儲存")
+        self.assertEqual(app.btn_opt_mid.cget("text"), "儲存")
+        self.assertEqual(app.btn_opt_add.cget("text"), "取消")
+        self.assertEqual(app.btn_opt_act.cget("text"), "刪除")
         self.assertEqual(app.var_opt_args.get(), "-f bestaudio")
         app.var_opt_name.set("改名")
         app.var_opt_args.set("-f 140")
-        app.on_option_edit()                     # 編輯中 → 這次是「儲存」
+        app.on_option_mid()                      # 編輯中：按一次「儲存」即存回
         self.assertEqual(app.cfg["options"][0], {"name": "改名", "args": "-f 140"})
-        self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")
+        self.assertEqual(app.btn_opt_mid.cget("text"), "編輯")
+        self.assertEqual(app.btn_opt_act.cget("text"), "刪除")
         self.assertIsNone(app.opt_editing)
         self.assertEqual(app.var_opt_name.get(), "")     # 存完清空
         self.assertIn("已儲存", app.var_opt_hint.get())
         # 沒選取時按「編輯」→ 左側文字提示，不彈窗
         app.tree_options.selection_remove(*app.tree_options.selection())
-        app.on_option_edit()
+        app.on_option_mid()
         self.assertIn("選擇要編輯", app.var_opt_hint.get())
 
     def test_option_add_edit_delete(self):
@@ -1200,80 +1208,91 @@ class GuiStage3Tests(unittest.TestCase):
         app.on_option_add()
         self.assertIn("名稱與參數", app.var_opt_hint.get())
         self.assertEqual(len(app.cfg["options"]), 4)
-        # 刪除：免彈窗，第一次提示、同一列再按一次才刪
+        # 刪除：直接刪，按鈕變「復原」＝可救回
         app.tree_options.selection_set(app.tree_options.get_children()[3])
-        app.on_option_delete()
-        self.assertEqual(len(app.cfg["options"]), 4)      # 尚未刪除
-        self.assertIn("再按一次", app.var_opt_hint.get())
-        app.on_option_delete()
+        app.on_option_act()
         self.assertEqual(len(app.cfg["options"]), 3)
         self.assertIn("已刪除", app.var_opt_hint.get())
+        self.assertEqual(app.btn_opt_act.cget("text"), "復原")
+        app.on_option_act()                     # 「復原」→ 救回
+        self.assertEqual(len(app.cfg["options"]), 4)
+        self.assertIn("已復原", app.var_opt_hint.get())
+        self.assertEqual(app.btn_opt_act.cget("text"), "刪除")
 
-    def test_option_delete_becomes_clear_with_field_content(self):
-        """第三顆鈕三態：框空「刪除」（兩段式確認）；没編輯但有草稿「清空」
-        （清欄位不删項目）；編輯中「取消」（放棄編輯：清欄＋離開編輯模式）。"""
+    def test_delete_button_cancel_in_edit_mode(self):
+        """第三顆鈕「刪除」編輯中也能按（直接刪選中列；刪到編輯中的項目 =
+        一併離開編輯；刪別列則編輯目標前移不中斷）；放棄編輯由第一顆「取消」
+        負責。草稿不受刪除影響。"""
         app = self.make_app()
-        self.assertEqual(app.btn_opt_del.cget("text"), "刪除")   # 框空
-        app.var_opt_name.set("草稿")
-        self.assertEqual(app.btn_opt_del.cget("text"), "清空")
-        app.var_opt_name.set("   ")                          # 只剩空白 → 刪除
-        self.assertEqual(app.btn_opt_del.cget("text"), "刪除")
-        app.var_opt_args.set("-f 22")
-        self.assertEqual(app.btn_opt_del.cget("text"), "清空")
+        self.assertEqual(app.btn_opt_act.cget("text"), "刪除")
+        app.var_opt_name.set("草稿")                     # 有草稿 → 刪除照常
         n = len(app.cfg["options"])
-        app.on_option_delete()                              # 這時按 = 清空草稿
-        self.assertEqual(app.var_opt_name.get(), "")
-        self.assertEqual(app.var_opt_args.get(), "")
-        self.assertEqual(len(app.cfg["options"]), n)      # 没有删項目
-        self.assertIn("已清空", app.var_opt_hint.get())
-        self.assertEqual(app.btn_opt_del.cget("text"), "刪除")   # 變回刪除
-        # 編輯載入 → 編輯中 →「取消」：放棄編輯（清欄＋離開編輯模式）
         app.tree_options.selection_set(app.tree_options.get_children()[0])
-        app.on_option_edit()
-        self.assertEqual(app.btn_opt_del.cget("text"), "取消")
-        app.on_option_delete()
+        app.root.update()
+        app.on_option_act()                           # 刪除 → 立即生效
+        self.assertEqual(len(app.cfg["options"]), n - 1)
+        self.assertEqual(app.var_opt_name.get(), "草稿")   # 草稿不動
+        self.assertEqual(app.btn_opt_act.cget("text"), "復原")
+        app.on_option_act()                           # 「復原」→ 救回
+        self.assertEqual(len(app.cfg["options"]), n)
+        # 編輯載入 → 第一顆變「取消」；按了放棄編輯
+        app.on_option_mid()
+        self.assertEqual(app.btn_opt_add.cget("text"), "取消")
+        self.assertEqual(app.btn_opt_act.cget("text"), "刪除")
+        app.on_option_add()                           # 編輯中第一顆是「取消」
         self.assertEqual(app.var_opt_name.get(), "")
         self.assertIsNone(app.opt_editing)
         self.assertIn("已取消編輯", app.var_opt_hint.get())
-        self.assertEqual(app.btn_opt_del.cget("text"), "刪除")
-        # 框空 → 刪除：第一次提示、同一列再按一次才刪（原有行為）
-        app.tree_options.selection_set(app.tree_options.get_children()[0])
-        app.on_option_delete()
-        self.assertIn("再按一次", app.var_opt_hint.get())
-        app.on_option_delete()
+        self.assertEqual(app.btn_opt_act.cget("text"), "刪除")
+        # 編輯中刪別列 → 編輯目標前移、編輯不中斷
+        app.on_option_mid()                           # 載入項目 0 進編輯
+        app.tree_options.selection_set(app.tree_options.get_children()[1])
+        app.root.update()
+        app.on_option_act()                           # 刪掉項目 1（非編輯目標）
+        self.assertEqual(app.opt_editing, 0)          # 編輯目標不動
+        self.assertEqual(app.var_opt_name.get(), "僅最佳音訊")   # 編輯不中斷
         self.assertEqual(len(app.cfg["options"]), n - 1)
+        # 編輯中刪到編輯目標 → 一併離開編輯
+        app.tree_options.selection_set(app.tree_options.get_children()[0])
+        app.root.update()
+        app.on_option_act()
+        self.assertIsNone(app.opt_editing)
+        self.assertEqual(app.var_opt_name.get(), "")
+        self.assertEqual(len(app.cfg["options"]), n - 2)
 
-    def test_delete_confirm_cancel(self):
-        """刪除第一次按下後的等待確認狀態：選取换列 → 作廢（提示清空、
-        編輯鈕從「取消」還原「編輯」）；按「取消」（這時的編輯鈕）→ 主動作廢；
-        作廢後再按刪除 → 重新等待，不會直接刪。"""
+    def test_delete_undo(self):
+        """「刪除」直接刪（已套用參數一併移除）、按鈕變「復原」；按「復原」
+        救回：項目回原索引、已套用參數補回；進編輯時收起來，放棄編輯後還在。"""
         app = self.make_app()
         app.tree_options.selection_set(app.tree_options.get_children()[0])
         app.root.update()
-        app.on_option_delete()                      # 第一次：等待確認
-        self.assertIn("再按一次", app.var_opt_hint.get())
-        self.assertEqual(app.btn_opt_edit.cget("text"), "取消")
-        # 選取换列 → 等待狀態作廢
-        app.tree_options.selection_set(app.tree_options.get_children()[1])
-        app.root.update()                      # <<TreeviewSelect>> 是非同步事件
-        self.assertIsNone(app._pending_delete)
-        self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")
-        self.assertEqual(app.var_opt_hint.get(), "")
-        # 主動取消：重新等待後按「取消」
-        app.tree_options.selection_set(app.tree_options.get_children()[0])
-        app.root.update()
-        app.on_option_delete()
-        app.on_option_edit()                        # 這時是「取消」
-        self.assertIsNone(app._pending_delete)
-        self.assertIn("已取消刪除", app.var_opt_hint.get())
-        self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")
-        # 作廢後再按刪除 → 重新等待（不會直接刪）
-        app.on_option_delete()
-        self.assertEqual(len(app.cfg["options"]), 3)
-        self.assertIn("再按一次", app.var_opt_hint.get())
-        app.on_option_delete()                      # 同一列再按一次 → 真的刪
-        self.assertEqual(len(app.cfg["options"]), 2)
-        self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")   # 刪掉後還原
+        n = len(app.cfg["options"])
+        app._toggle_option(0)                    # 先套用項目 0（刪除要一併移除參數）
+        self.assertIn("bestaudio", app.var_args.get())
+        app.on_option_act()                      # 刪除 → 立即生效
+        self.assertEqual(len(app.cfg["options"]), n - 1)
+        self.assertNotIn("bestaudio", app.var_args.get())   # 已套用參數移除
+        self.assertEqual(app.btn_opt_act.cget("text"), "復原")
+        self.assertIn("已刪除", app.var_opt_hint.get())
+        app.on_option_act()                      # 這時是「復原」→ 救回
+        self.assertEqual(len(app.cfg["options"]), n)
+        self.assertEqual(app.cfg["options"][0],
+                         {"name": "僅最佳音訊", "args": "-f bestaudio"})
+        self.assertIn("bestaudio", app.var_args.get())       # 參數補回
+        self.assertEqual(app.btn_opt_act.cget("text"), "刪除")
+        self.assertIn("已復原", app.var_opt_hint.get())
+        # 再刪後進編輯 → 「復原」收起來（編輯中第三顆是「刪除」）；
+        # 放棄編輯後「復原」還在，救回的是最後刪的那個
+        app.on_option_act()                      # 再刪（選取仍在第 0 列）
+        self.assertEqual(len(app.cfg["options"]), n - 1)
+        app.on_option_mid()                      # 「編輯」→ 载入編輯
+        self.assertEqual(app.btn_opt_act.cget("text"), "刪除")   # 編輯中無「復原」
+        app.on_option_add()                      # 第一顆「取消」放棄編輯
+        self.assertEqual(app.btn_opt_act.cget("text"), "復原")   # 復原還在
+        app.on_option_act()                      # 「復原」→ 救回
+        self.assertEqual(len(app.cfg["options"]), n)
+        self.assertIsNone(app._undo_del)
+        self.assertIn("已復原", app.var_opt_hint.get())
 
     # ---------------- 格式選取
 
