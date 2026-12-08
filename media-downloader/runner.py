@@ -94,8 +94,8 @@ def build_cmd(engine, exe, args, out_dir, batch_file):
     """組下載 argv（不經 cmd shell，無命令注入面）：
       ytdlp ：yt-dlp <參數> [-P out_dir] --batch-file <batch>
               參數列已含 -P/-p/-o/--paths/--output 時不自動補 -P
-      aria2c ：aria2c <參數> [--summary-interval=1] [-d out_dir] -i <batch>
-              參數列未指定 --summary-interval 時補 1（非 TTY 下才有週期性 \\r 進度可解析）
+      aria2c ：aria2c <參數> [--summary-interval=0] [--enable-color=false] [--seed-time=0] [-d out_dir] -i <batch>
+              停用多行摘要洗版、ANSI 色碼與 BT 下載完後的持續做種
     batch_file 不可為空（空連結清單不該走到這裡）。"""
     if not batch_file:
         raise ValueError("batch_file 不可為空")
@@ -107,7 +107,15 @@ def build_cmd(engine, exe, args, out_dir, batch_file):
         argv += ["--batch-file", batch_file]
     elif engine == config.ENGINE_ARIA2:
         if not parsing.has_token_option(argv, "--summary-interval"):
-            argv += ["--summary-interval=1"]
+            argv += ["--summary-interval=0"]
+        if not parsing.has_token_option(argv, "--enable-color"):
+            argv += ["--enable-color=false"]
+        if not (parsing.has_token_option(argv, "--seed-time")
+                or parsing.has_token_option(argv, "--seed-ratio")):
+            argv += ["--seed-time=0"]       # BT 下載完就結束，不無限期留著做種
+        if (parsing.has_token_option(argv, "--select-file")
+                and not parsing.has_token_option(argv, "--bt-remove-unselected-file")):
+            argv += ["--bt-remove-unselected-file=true"]
         if not (parsing.has_token_option(argv, "-d")
                 or parsing.has_token_option(argv, "--dir")):
             argv += ["-d", out_dir]     # 使用者自帶 -d/--dir 就不覆蓋（aria2c 重複 -d 是後者勝）
@@ -196,7 +204,7 @@ class DownloadJob:
                             kind, seg, buf = "status", buf[:r], buf[r + 1:]
                     else:
                         kind, seg, buf = "line", buf[:nl], buf[nl + 1:]
-                    if seg:
+                    if seg.strip():
                         self.queue.put((kind, dec.decode(seg)))
                 if len(buf) > STREAM_CAP:         # 無分隔符暴衝防護
                     self.queue.put(("line", dec.decode(buf)))

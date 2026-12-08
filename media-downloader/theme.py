@@ -51,6 +51,7 @@ ENTRY_BG = "#2b2b2b"  # 輸入框
 TEXT = "#e0e0e0"
 DIM = "#909090"
 BORDER = "#3c3c3c"
+TAB_BORDER = "#505050"  # 分頁標籤邊框（比 PANEL 亮一階，左/上/右界線清晰）
 BTN_BG = "#333333"
 BTN_ACTIVE = "#3f3f3f"
 ACCENT = "#0078d7"    # 選取 / 焦點
@@ -60,13 +61,13 @@ TREE_ALT = "#2c2c2c"
 HEAD_BG = "#333333"
 OK = "#3fb950"        # 下載完成（綠）
 ERR = "#f14c4d"       # 下載失敗（紅）
-OPT_ON = "#264f78"    # 參數管理：已套用選項的高亮底色
 
 ICO = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                    "media-downloader.ico")
 
 TAB_PAD = (px(14), px(5))          # 分頁標籤內距（所有狀態一致）
 BTN_PAD = (px(12), px(5))          # 按鈕內距
+FIELD_VPAD = BTN_PAD[1] + 1        # 輸入框 / 下拉選單垂直內距（補齊按鈕 border+focus 多出的 2px，各縮放皆與按鈕同高）
 ROW_PAD = px(8)                   # Treeview 行高餘裕（linespace 之上：防高 DPI 中文切邊，實測校準）
 
 
@@ -90,19 +91,33 @@ def apply(root):
               background=[("disabled", BG), ("active", BTN_ACTIVE)],
               foreground=[("disabled", DIM)])
 
-    style.configure("TRadiobutton", background=BG, foreground=TEXT,
-                    focuscolor=BG)
-    style.map("TRadiobutton",
-              background=[("active", BG)],
-              foreground=[("disabled", DIM)],
-              indicatorcolor=[("selected", ACCENT), ("!selected", ENTRY_BG)])
+    style.configure("TCombobox", fieldbackground=ENTRY_BG, background=BTN_BG,
+                    foreground=TEXT, arrowcolor=TEXT, bordercolor=BORDER,
+                    lightcolor=BORDER, darkcolor=BORDER, padding=(px(6), FIELD_VPAD))
+    style.map("TCombobox",
+              fieldbackground=[("disabled", BG), ("readonly", ENTRY_BG)],
+              foreground=[("disabled", DIM), ("readonly", TEXT)],
+              background=[("disabled", BG), ("active", BTN_ACTIVE)],
+              arrowcolor=[("disabled", DIM)],
+              selectbackground=[("readonly", ENTRY_BG)],
+              selectforeground=[("readonly", TEXT)])
+    root.option_add("*TCombobox*Listbox.background", ENTRY_BG)
+    root.option_add("*TCombobox*Listbox.foreground", TEXT)
+    root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+    root.option_add("*TCombobox*Listbox.selectForeground", SEL_FG)
+    root.option_add("*TCombobox*Listbox.font", FONT)
 
-    style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(0, 0, 0, 0))
-    style.configure("TNotebook.Tab", background=BTN_BG, foreground=TEXT,
-                    padding=TAB_PAD, borderwidth=0)
+    style.configure("TNotebook", background=BG, bordercolor=TAB_BORDER,
+                    lightcolor=BG, darkcolor=BG, borderwidth=0,
+                    tabmargins=(0, 0, 0, 0))
+    style.configure("TNotebook.Tab", background=PANEL, foreground=TEXT,
+                    lightcolor=PANEL, darkcolor=PANEL, bordercolor=TAB_BORDER,
+                    padding=TAB_PAD, borderwidth=1)
     style.map("TNotebook.Tab",
               padding=[("selected", TAB_PAD)],      # 蓋掉 clam 預設：選中分頁不縮小
-              background=[("selected", ACCENT), ("active", BTN_ACTIVE)],
+              background=[("selected", ACCENT), ("active", BTN_BG)],
+              lightcolor=[("selected", ACCENT), ("active", BTN_BG), ("!selected", PANEL)],
+              bordercolor=[("selected", ACCENT), ("!selected", TAB_BORDER)],
               foreground=[("selected", SEL_FG), ("disabled", DIM)])
 
     # Treeview 行高依字體 linespace 動態計算（防高 DPI 下中文被切邊）
@@ -144,11 +159,31 @@ _DARK_TEXT_BASE = {
 }
 
 
+def _paste_first_line(event):
+    """單行輸入框貼上含換行文字時只取第一個非空行（瀏覽器網址列風格）。"""
+    w = event.widget
+    try:
+        text = w.clipboard_get()
+    except tk.TclError:
+        return "break"
+    if "\r" not in text and "\n" not in text:
+        return None
+    line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    if w.selection_present():
+        w.delete("sel.first", "sel.last")
+    if line:
+        w.insert("insert", line)
+    return "break"
+
+
 def dark_entry(parent, **kw):
-    """深色單行輸入框（含游標與選區顏色；原生 tk.Entry 不會自己處理這些）。"""
-    return tk.Entry(parent, **{**_DARK_TEXT_BASE,
-                              "disabledbackground": BG,
-                              "disabledforeground": DIM, **kw})
+    """深色單行輸入框（含游標與選區顏色；高度與按鈕對齊；貼上多行時只取第一行非空文字）。"""
+    e = tk.Entry(parent, **{**_DARK_TEXT_BASE,
+                            "bd": FIELD_VPAD,
+                            "disabledbackground": BG,
+                            "disabledforeground": DIM, **kw})
+    e.bind("<<Paste>>", _paste_first_line)
+    return e
 
 
 def dark_text(parent, **kw):
