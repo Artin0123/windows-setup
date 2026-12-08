@@ -129,8 +129,28 @@ $psInner = @'
 # ⚠️ 刻意不用 scoop 的 current junction（scoop\apps\git\current\bin），改用版本目錄掃描：
 # junction 路徑會被外部程式快取或寫入登錄，scoop 更新換版後會指錯失效（見 v2rayN #5759）。
 # 掃描成本幾乎全來自首次呼叫 .NET 型別初始化（非磁碟 I/O），快取+驗證或 C# shim 實測反而更慢，故維持現狀。
+$__scoop = if (-not [string]::IsNullOrWhiteSpace($env:SCOOP)) { $env:SCOOP.Trim().Replace('/', '\').TrimEnd('\') }
+if (-not $__scoop -and $env:PATH) {
+    foreach ($__p in ($env:PATH -split ';')) {
+        $__d = $__p.Replace('/', '\').Trim(' ', '"', '\')
+        if ($__d.Length -gt 6 -and $__d.EndsWith('\shims', [StringComparison]::OrdinalIgnoreCase) -and [IO.File]::Exists("$__d\scoop.ps1")) {
+            $__scoop = $__d.Substring(0, $__d.Length - 6); break
+        }
+    }
+}
+if (-not $__scoop) {
+    $__cfg = [IO.Path]::Combine($(if ([string]::IsNullOrWhiteSpace($env:XDG_CONFIG_HOME)) { "$HOME\.config" } else { $env:XDG_CONFIG_HOME }), 'scoop\config.json')
+    if ([IO.File]::Exists($__cfg)) {
+        try {
+            $__m = [regex]::Match([IO.File]::ReadAllText($__cfg, [Text.Encoding]::UTF8), '"root_path"\s*:\s*"((?:[^"\\]|\\.)+)"')
+            if ($__m.Success) { $__scoop = [regex]::Unescape($__m.Groups[1].Value).Trim().Replace('/', '\').TrimEnd('\') }
+        } catch { }
+    }
+}
+if (-not $__scoop) { $__scoop = "$HOME\scoop" }
+
 $GitBashBin = $null
-$gitApps = [IO.Path]::Combine($HOME, 'scoop\apps\git')
+$gitApps = "$__scoop\apps\git"
 if ([IO.Directory]::Exists($gitApps)) {
     $bestName = $null; $bestVer = $null
     foreach ($d in [IO.Directory]::EnumerateDirectories($gitApps)) {

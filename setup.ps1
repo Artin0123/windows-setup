@@ -5,7 +5,7 @@
 #
 # 流程：
 #   1. 下載 csc-build.cmd 與 .cs，編譯成 exe
-#   2. 搬到 %USERPROFILE%\portable-exe（launcher 並註冊開機排程）與 %USERPROFILE%\scoop\shims（ffmpeg、viewexif）
+#   2. 搬到 %USERPROFILE%\portable-exe（launcher 並註冊開機排程）與 <scoop>\shims（ffmpeg、viewexif，動態偵測 Scoop 路徑）
 #   3. 獨立下載外部專案 Artin0123/key-dove 的 codex-proxy，自動生圖示、編譯並裝到 %USERPROFILE%\portable-exe\codex-proxy（找不到 python 或來源即略過）
 #   4. 依序執行 shell-env.ps1、windows-optimize.ps1（皆不需管理員）
 #   ※ 需要管理員的 windows-optimize-admin.ps1（含 hotkey）不在此流程，請另外執行，結尾會印出指令
@@ -23,8 +23,34 @@ function Invoke-WindowsSetup {
     $baseUrl = "https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/$branch"
     $steps   = if ($env:SETUP_STEPS) { $env:SETUP_STEPS -split '[,\s]+' | Where-Object { $_ } } else { @('build', 'codex-proxy', 'task', 'shell', 'optimize') }
 
+    $utf8Bom   = New-Object System.Text.UTF8Encoding($true)
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    function Get-ScoopRoot {
+        if (-not [string]::IsNullOrWhiteSpace($env:SCOOP)) {
+            return $env:SCOOP.Trim().Replace('/', '\').TrimEnd('\')
+        }
+        foreach ($raw in ($env:PATH -split ';')) {
+            $dir = $raw.Replace('/', '\').Trim(' ', '"', '\')
+            if ($dir.Length -gt 6 -and $dir.EndsWith('\shims', [StringComparison]::OrdinalIgnoreCase) -and [IO.File]::Exists("$dir\scoop.ps1")) {
+                return $dir.Substring(0, $dir.Length - 6)
+            }
+        }
+        $cfg = [IO.Path]::Combine($(if ([string]::IsNullOrWhiteSpace($env:XDG_CONFIG_HOME)) { "$env:USERPROFILE\.config" } else { $env:XDG_CONFIG_HOME }), 'scoop\config.json')
+        if ([IO.File]::Exists($cfg)) {
+            try {
+                $m = [regex]::Match([IO.File]::ReadAllText($cfg, $utf8NoBom), '"root_path"\s*:\s*"((?:[^"\\]|\\.)+)"')
+                if ($m.Success) {
+                    $rp = [regex]::Unescape($m.Groups[1].Value).Trim().Replace('/', '\').TrimEnd('\')
+                    if ($rp) { return $rp }
+                }
+            } catch {}
+        }
+        return "$env:USERPROFILE\scoop"
+    }
+
     $portableDir = Join-Path $env:USERPROFILE 'portable-exe'
-    $shimsDir    = Join-Path $env:USERPROFILE 'scoop\shims'
+    $shimsDir    = Join-Path (Get-ScoopRoot) 'shims'
     $work        = Join-Path $env:TEMP 'windows-setup'
     $buildDir    = Join-Path $work 'build'
     $scriptsDir  = Join-Path $work 'scripts'
@@ -32,9 +58,6 @@ function Invoke-WindowsSetup {
     # 每次都重新建立乾淨的暫存資料夾
     if (Test-Path $work) { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }
     New-Item -ItemType Directory -Path $buildDir, $scriptsDir -Force | Out-Null
-
-    $utf8Bom   = New-Object System.Text.UTF8Encoding($true)
-    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
     function Get-Remote {
         param([string]$Name, [string]$Out)

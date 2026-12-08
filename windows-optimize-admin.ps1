@@ -1,4 +1,4 @@
-# Optimize-All.ps1 - 一键优化脚本 (支持 irm | iex 版)
+﻿# Optimize-All.ps1 - 一键优化脚本 (支持 irm | iex 版)
 
 # --- 1. 自动提权逻辑 (修复版) ---
 if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -33,10 +33,33 @@ try {
 }
 
 # --- Defender 排除清單 (pwsh 啟動加速；可重複執行，不累積重複項) ---
+function Get-ScoopRoot {
+    if (-not [string]::IsNullOrWhiteSpace($env:SCOOP)) {
+        return $env:SCOOP.Trim().Replace('/', '\').TrimEnd('\')
+    }
+    foreach ($raw in ($env:PATH -split ';')) {
+        $dir = $raw.Replace('/', '\').Trim(' ', '"', '\')
+        if ($dir.Length -gt 6 -and $dir.EndsWith('\shims', [StringComparison]::OrdinalIgnoreCase) -and [IO.File]::Exists("$dir\scoop.ps1")) {
+            return $dir.Substring(0, $dir.Length - 6)
+        }
+    }
+    $cfg = [IO.Path]::Combine($(if ([string]::IsNullOrWhiteSpace($env:XDG_CONFIG_HOME)) { "$env:USERPROFILE\.config" } else { $env:XDG_CONFIG_HOME }), 'scoop\config.json')
+    if ([IO.File]::Exists($cfg)) {
+        try {
+            $m = [regex]::Match([IO.File]::ReadAllText($cfg, [Text.Encoding]::UTF8), '"root_path"\s*:\s*"((?:[^"\\]|\\.)+)"')
+            if ($m.Success) {
+                $rp = [regex]::Unescape($m.Groups[1].Value).Trim().Replace('/', '\').TrimEnd('\')
+                if ($rp) { return $rp }
+            }
+        } catch {}
+    }
+    return "$env:USERPROFILE\scoop"
+}
+
 try {
     $mp = Get-MpPreference -ErrorAction Stop
     $procs = @('pwsh.exe', 'powershell.exe') | Where-Object { $mp.ExclusionProcess -notcontains $_ }
-    $paths = @("$env:USERPROFILE\scoop", "$env:USERPROFILE\Documents\PowerShell", "$env:USERPROFILE\Documents\WindowsPowerShell") | Where-Object { $mp.ExclusionPath -notcontains $_ }
+    $paths = @((Get-ScoopRoot), "$env:USERPROFILE\Documents\PowerShell", "$env:USERPROFILE\Documents\WindowsPowerShell") | Where-Object { $mp.ExclusionPath -notcontains $_ }
     if ($procs -or $paths) {
         if ($procs) { Add-MpPreference -ExclusionProcess $procs -ErrorAction Stop }
         if ($paths) { Add-MpPreference -ExclusionPath $paths -ErrorAction Stop }
