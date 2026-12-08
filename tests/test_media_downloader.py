@@ -122,6 +122,8 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNone(config.parse_output_dir("R"))      # 純名稱：不猜基準
         self.assertIsNone(config.parse_output_dir("a\\b"))
         self.assertEqual(config.parse_output_dir("D:\\x\\..\\y"), "D:\\y")
+        self.assertEqual(config.parse_output_dir('"C:\\Users\\artin\\Downloads\\t"'),
+                         "C:\\Users\\artin\\Downloads\\t")
         self.assertEqual(config.parse_output_dir("%USERPROFILE%\\dl"),
                          os.path.normpath(os.path.join(home, "dl")))
 
@@ -636,7 +638,8 @@ class BuildCmdTests(unittest.TestCase):
 
     def test_aria2c_summary_interval_appended(self):
         cmd = runner.build_cmd("aria2c", "aria2c", "-x4 -k2m", "D:\\dl", "b.txt")
-        self.assertEqual(cmd, ["aria2c", "-x4", "-k2m", "--summary-interval=1",
+        self.assertEqual(cmd, ["aria2c", "-x4", "-k2m", "--summary-interval=0",
+                               "--enable-color=false", "--seed-time=0",
                                "-d", "D:\\dl", "-i", "b.txt"])
 
     def test_aria2c_user_dir_not_overridden(self):
@@ -651,10 +654,12 @@ class BuildCmdTests(unittest.TestCase):
         cmd = runner.build_cmd("aria2c", "aria2c", "--summary-interval=5 -x4",
                                "D:\\dl", "b.txt")
         self.assertEqual(cmd, ["aria2c", "--summary-interval=5", "-x4",
+                               "--enable-color=false", "--seed-time=0",
                                "-d", "D:\\dl", "-i", "b.txt"])
-        cmd = runner.build_cmd("aria2c", "aria2c", "--summary-interval 5",
+        cmd = runner.build_cmd("aria2c", "aria2c", "--summary-interval 5 --seed-ratio=2.0",
                                "D:\\dl", "b.txt")
-        self.assertNotIn("--summary-interval=1", cmd)
+        self.assertNotIn("--summary-interval=0", cmd)
+        self.assertNotIn("--seed-time=0", cmd)
 
     def test_guards(self):
         with self.assertRaises(ValueError):
@@ -806,44 +811,43 @@ class GuiAppTests(unittest.TestCase):
 
     def test_all_tools_available(self):
         app = self.make_app(self.TOOLS_ALL)
-        self.assertEqual(app.rb_ytdlp.cget("text"), "yt-dlp")
-        self.assertEqual(app.rb_aria2c.cget("text"), "aria2c")
-        self.assertFalse(app.rb_ytdlp.instate(["disabled"]))
+        self.assertEqual(list(app.cb_engine.cget("values")), ["yt-dlp", "aria2c"])
+        self.assertFalse(app.cb_engine.instate(["disabled"]))
         self.assertEqual(app.var_engine.get(), "ytdlp")        # 依 cfg
+        self.assertEqual(app.var_engine_label.get(), "yt-dlp")
         self.assertFalse(app.btn_download.instate(["disabled"]))
 
     def test_ytdlp_missing_mock(self):
-        """mock：yt-dlp 不可用 → 單選鈕禁用 + ✘，自動改選 aria2c。"""
+        """mock：yt-dlp 不可用 → 下拉選單只剩 aria2c 並鎖定，自動改選 aria2c。"""
         app = self.make_app(self.TOOLS_NO_YT)
-        self.assertTrue(app.rb_ytdlp.instate(["disabled"]))
-        self.assertIn("✘", app.rb_ytdlp.cget("text"))
-        self.assertFalse(app.rb_aria2c.instate(["disabled"]))
-        self.assertNotIn("✘", app.rb_aria2c.cget("text"))
+        self.assertEqual(list(app.cb_engine.cget("values")), ["aria2c"])
+        self.assertTrue(app.cb_engine.instate(["disabled"]))
         self.assertEqual(app.var_engine.get(), "aria2c")        # 自動選唯一可用的
+        self.assertEqual(app.var_engine_label.get(), "aria2c")
         self.assertEqual(app.cfg["engine"], "aria2c")
         self.assertFalse(app.btn_download.instate(["disabled"]))
 
     def test_aria2c_missing_mock(self):
         app = self.make_app(self.TOOLS_NO_AR)
-        self.assertTrue(app.rb_aria2c.instate(["disabled"]))
-        self.assertIn("✘", app.rb_aria2c.cget("text"))
+        self.assertEqual(list(app.cb_engine.cget("values")), ["yt-dlp"])
+        self.assertTrue(app.cb_engine.instate(["disabled"]))
         self.assertEqual(app.var_engine.get(), "ytdlp")
+        self.assertEqual(app.var_engine_label.get(), "yt-dlp")
 
     def test_both_missing_mock(self):
-        """mock：兩引擎皆不可用 → 狀態列紅字提示（不彈窗）、兩鈕禁用 ✘、下載禁用。"""
+        """mock：兩引擎皆不可用 → 狀態列紅字提示（不彈窗）、下拉與下載禁用。"""
         app = self.make_app(self.TOOLS_NONE)
         self.assertIn("找不到 yt-dlp 與 aria2c", app.var_status.get())   # 狀態列提示
         self.assertIn("yt-dlp", app.txt_log.get("1.0", "end"))       # 日誌也有一筆
-        self.assertTrue(app.rb_ytdlp.instate(["disabled"]))
-        self.assertTrue(app.rb_aria2c.instate(["disabled"]))
-        self.assertIn("✘", app.rb_ytdlp.cget("text"))
-        self.assertIn("✘", app.rb_aria2c.cget("text"))
+        self.assertTrue(app.cb_engine.instate(["disabled"]))
+        self.assertEqual(app.var_engine_label.get(), "無引擎")
         self.assertTrue(app.btn_download.instate(["disabled"]))
 
     def test_engine_switch_persists(self):
         app = self.make_app(self.TOOLS_ALL)
         with mock.patch.object(config, "save") as save_mock:
-            app.rb_aria2c.invoke()
+            app.var_engine_label.set("aria2c")
+            app._on_engine_selected()
         self.assertEqual(app.var_engine.get(), "aria2c")
         self.assertEqual(app.cfg["engine"], "aria2c")
         save_mock.assert_not_called()                            # 注入 cfg 不落盤
@@ -1272,6 +1276,7 @@ class GuiStage3Tests(unittest.TestCase):
         app.on_option_act()                           # 「復原」→ 救回
         self.assertEqual(len(app.cfg["options"]), n)
         # 編輯載入 → 第一顆變「取消」；按了放棄編輯
+        app.tree_options.selection_set(app.tree_options.get_children()[0])
         app.on_option_mid()
         self.assertEqual(app.btn_opt_add.cget("text"), "取消")
         self.assertEqual(app.btn_opt_act.cget("text"), "刪除")
@@ -1319,8 +1324,9 @@ class GuiStage3Tests(unittest.TestCase):
         self.assertIn("已復原", app.var_opt_hint.get())
         # 再刪後進編輯 → 「復原」收起來（編輯中第三顆是「刪除」）；
         # 放棄編輯後「復原」還在，救回的是最後刪的那個
-        app.on_option_act()                      # 再刪（選取仍在第 0 列）
+        app.on_option_act()                      # 再刪（第 0 列是剛剛復原且仍套用的）
         self.assertEqual(len(app.cfg["options"]), n - 1)
+        app.tree_options.selection_set(app.tree_options.get_children()[0])
         app.on_option_mid()                      # 「編輯」→ 载入編輯
         self.assertEqual(app.btn_opt_act.cget("text"), "刪除")   # 編輯中無「復原」
         app.on_option_add()                      # 第一顆「取消」放棄編輯
@@ -1378,21 +1384,34 @@ class GuiStage3Tests(unittest.TestCase):
 
     # ---------------- 連結框：單行 / 清單檔模式
 
-    def test_multiline_list_file_downloads_every_entry(self):
-        """後端多行版本釘死：清單檔（多行、# 註解、CRLF）才是多行的家——
-        前端單行紀律只存在於輸入回呼，不得外溢；下載把檔内每一筆照原序寫進 batch。"""
-        tmp = tempfile.mkdtemp(prefix="md-mlfile-")
-        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        p = os.path.join(tmp, "list.txt")
-        with open(p, "w", encoding="utf-8") as f:
-            f.write("# 我的清單\r\n"
-                    "https://a.com/1\r\n"
-                    "https://A.COM/1\r\n"          # 大小寫重複 → 去重
-                    "magnet:?xt=urn:btih:" + "0" * 40 + "\r\n")
+    def test_dark_entry_paste_takes_first_nonempty_line(self):
+        """單行 dark_entry 貼上多行時只取第一個非空行；單行則放行原生貼上。"""
+        import theme
+        app = self.make_app(links="old")
+        app.ent_links.select_range(0, "end")
+        ev = type("E", (), {"widget": app.ent_links})()
+        with mock.patch.object(app.ent_links, "clipboard_get",
+                               return_value="\r\n  https://a.com/1  \r\nhttps://b.com/2"):
+            self.assertEqual(theme._paste_first_line(ev), "break")
+        self.assertEqual(app.var_links.get(), "https://a.com/1")
+        with mock.patch.object(app.ent_links, "clipboard_get", return_value="plain"):
+            self.assertIsNone(theme._paste_first_line(ev))
+
+    def test_batch_paste_downloads_every_entry(self):
+        """貼上剪貼簿：依每行內容原樣傳入（不過濾 # 也不去重），按下載照原序寫進 batch。"""
         out_tmp = tempfile.mkdtemp(prefix="md-out-")
         self.addCleanup(shutil.rmtree, out_tmp, ignore_errors=True)
-        app = self.make_app(engine="aria2c", links=p)   # 連結框放的是檔案路徑
+        app = self.make_app(engine="aria2c")
         app.var_outdir.set(out_tmp)
+        clip = ("# 註解保留\r\n"
+                "https://a.com/1\r\n"
+                "https://a.com/1\r\n"
+                "magnet:?xt=urn:btih:" + "0" * 40 + "\r\n")
+        with mock.patch.object(app.root, "clipboard_get", return_value=clip):
+            app.on_batch_paste()
+        self.assertEqual(app.btn_batch.cget("text"), "清除")
+        self.assertEqual(app.urls(), ["# 註解保留", "https://a.com/1", "https://a.com/1",
+                                      "magnet:?xt=urn:btih:" + "0" * 40])
 
         class FakeJob:
             argvs = []
@@ -1412,13 +1431,15 @@ class GuiStage3Tests(unittest.TestCase):
             app.on_download()
             batch = FakeJob.argvs[-1][-1]
             with open(batch, "rb") as f:
-                content = f.read()                     # 原序、去重、註解剔除、CRLF
+                content = f.read()
             self.assertEqual(content,
-                             ("https://a.com/1\r\n"
+                             ("# 註解保留\r\n"
+                              "https://a.com/1\r\n"
+                              "https://a.com/1\r\n"
                               "magnet:?xt=urn:btih:" + "0" * 40 + "\r\n"
                               ).encode("utf-8"))
             app.job.queue.put(("done", 0))
-            app._poll_job()                           # 收尾刪 batch 暫存檔
+            app._poll_job()
         self.assertIsNone(app.job)
         self.assertFalse(os.path.exists(batch))
 
@@ -1537,21 +1558,36 @@ class GuiStage3Tests(unittest.TestCase):
             app._on_formats_click(ev)            # 資料夾列：點了沒反應
         self.assertEqual(app.fmt_codes, {"2"})
 
-    def test_links_box_reads_list_file(self):
-        """輸入清單檔路徑 → 下載讀檔內容；清單功能（格式/磁力）停用。"""
-        tmp = tempfile.mkdtemp(prefix="md-links-")
-        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        p = os.path.join(tmp, "list.txt")
-        with open(p, "w", encoding="utf-8") as f:
-            f.write("# 註解\r\nhttps://a.com/1\r\n"
-                    "magnet:?xt=urn:btih:" + "0" * 40 + "\r\n")
-        app = self.make_app(links=p)
-        self.assertEqual(app.urls(), ["https://a.com/1",
-                                      "magnet:?xt=urn:btih:" + "0" * 40])
+    def test_batch_paste_lifecycle(self):
+        """貼上剪貼簿：空剪貼簿提示、單行直接填入連結框、多行進批量模式（清單停用）、再點或輸入清除。"""
+        app = self.make_app()
+        with mock.patch.object(app.root, "clipboard_get", return_value="   \r\n  "):
+            app.on_batch_paste()
+        self.assertIn("空的", app.var_status.get())
+        with mock.patch.object(app.root, "clipboard_get", return_value="https://a.com/1"):
+            app.on_batch_paste()
+        self.assertEqual(app.var_links.get(), "https://a.com/1")
+        self.assertEqual(app.btn_batch.cget("text"), "貼上剪貼簿")
+        with mock.patch.object(app.root, "clipboard_get",
+                               return_value="https://a.com/1\nhttps://b.com/2"):
+            app.on_batch_paste()
+        self.assertEqual(app.btn_batch.cget("text"), "清除")
+        self.assertEqual(app.var_links.get(), "")
         with mock.patch.object(app, "_load_formats_ytdlp") as lf:
             app.on_load_list()
             lf.assert_not_called()
-        self.assertIn("不可列出格式", app.var_fmt_status.get())
+        self.assertIn("批量模式", app.var_fmt_status.get())
+        # 在連結框打字自動退出批量模式
+        app.var_links.set("https://c.com/3")
+        self.assertEqual(app.btn_batch.cget("text"), "貼上剪貼簿")
+        self.assertEqual(app.urls(), ["https://c.com/3"])
+        # 再載入後點按鈕清除
+        with mock.patch.object(app.root, "clipboard_get",
+                               return_value="https://a.com/1\nhttps://b.com/2"):
+            app.on_batch_paste()
+        app.on_batch_paste()
+        self.assertEqual(app.btn_batch.cget("text"), "貼上剪貼簿")
+        self.assertEqual(app.urls(), [])
 
     def test_load_list_gates(self):
         """只有單行直接輸入恰好一個連結才能列格式：空 / 多連結 / 多行 → 提示不彈窗。"""
@@ -1561,10 +1597,7 @@ class GuiStage3Tests(unittest.TestCase):
         app.var_links.set("https://a.com/1 https://b.com/2")   # 多連結 → 擋
         app.on_load_list()
         self.assertIn("多個連結", app.var_fmt_status.get())
-        app.var_links.set("https://a.com/1\r\nhttps://b.com/2")   # 多行 → 視為多連結擋下
-        app.on_load_list()
-        self.assertIn("多個連結", app.var_fmt_status.get())
-        app.var_links.set("https://a.com/1")        # 單一直接連結 → 放行
+        app.var_links.set('"https://a.com/1"')      # 剝標準引號後照常放行
         with mock.patch.object(app, "_load_formats_ytdlp") as lf:
             app.on_load_list()
             lf.assert_called_once_with("https://a.com/1")
@@ -1578,40 +1611,19 @@ class GuiStage3Tests(unittest.TestCase):
         app2.on_load_list()
         self.assertEqual(app2.var_fmt_status.get(), "需要 yt-dlp（格式列表）")
 
-    def test_links_path_cleanup_variants(self):
-        """清單檔路徑容錯：原樣 / 引號包住 / 多層引號+雙反斜線 / 正斜線，全部等價。"""
-        tmp = tempfile.mkdtemp(prefix="md-links2-")
-        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        p = os.path.join(tmp, "list.txt")
-        with open(p, "w", encoding="utf-8") as f:
-            f.write("https://a.com/1\r\n")
-        variants = [
-            p,                                              # 原樣（反斜線）
-            '"' + p + '"',                                # 雙引號包住
-            "'" + p + "'",                                # 單引號包住
-            '"' + p.replace("\\", "/") + '"',              # 正斜線 + 引號
-        ]
-        app = self.make_app()
-        for v in variants:
-            app.var_links.set(v)
-            self.assertEqual(app.urls(), ["https://a.com/1"], repr(v))
-            self.assertEqual(os.path.normpath(app.links_file()), p, repr(v))
-            app.on_load_list()                          # 檔案模式一律擋清單功能
-            self.assertIn("清單檔模式", app.var_fmt_status.get())
-        # 整段被引號包住的連結 → 剝引號後照常解析
-        app.var_links.set('"https://a.com/1"')
-        self.assertEqual(app.urls(), ["https://a.com/1"])
-
     # ---------------- 磁力清單
 
     def test_engine_switch_never_auto_fetches(self):
         """切引擎不自動抓清單（要列什麼一律手按「載入清單」），狀態不被覆寫。"""
-        # 單一磁力：切到 aria2c 只換欄位，不發抓取
+        def pick(app, label):
+            app.var_engine_label.set(label)
+            app._on_engine_selected()
+
         app = self.make_app(engine="ytdlp",
                             links="magnet:?xt=urn:btih:" + "0" * 40)
         with mock.patch.object(app, "_load_magnet") as lm, \
              mock.patch.object(app, "_load_formats_ytdlp") as lf:
-            app.rb_aria2c.invoke()
+            pick(app, "aria2c")
             lm.assert_not_called()
             lf.assert_not_called()
         self.assertEqual(app.cfg["engine"], "aria2c")
@@ -1619,31 +1631,19 @@ class GuiStage3Tests(unittest.TestCase):
         heads = ([app.tree_formats.heading("#0", "text")] +
                  [app.tree_formats.heading(c, "text")
                   for c in app.tree_formats["columns"]])
-        self.assertEqual(heads, ["Path", "Length", ""])      # 欄位仍跟引擎走（單位欄留白）
-        # 切回 yt-dlp 同樣不發抓取
+        self.assertEqual(heads, ["Path", "Length", ""])
         with mock.patch.object(app, "_load_magnet") as lm, \
              mock.patch.object(app, "_load_formats_ytdlp") as lf:
-            app.rb_ytdlp.invoke()
+            pick(app, "yt-dlp")
             lm.assert_not_called()
             lf.assert_not_called()
-        # 一般連結 / 清單檔模式：切到 aria2c 也不動作
         app2 = self.make_app(engine="ytdlp", links="https://a.com/1")
         with mock.patch.object(app2, "_load_magnet") as lm2, \
              mock.patch.object(app2, "_load_formats_ytdlp") as lf2:
-            app2.rb_aria2c.invoke()
+            pick(app2, "aria2c")
             lm2.assert_not_called()
             lf2.assert_not_called()
         self.assertEqual(app2.var_fmt_status.get(), "尚未載入")
-        tmp = tempfile.mkdtemp(prefix="md-links3-")
-        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        p = os.path.join(tmp, "list.txt")
-        with open(p, "w", encoding="utf-8") as f:
-            f.write("magnet:?xt=urn:btih:" + "0" * 40 + "\r\n")
-        app3 = self.make_app(engine="ytdlp", links=p)
-        with mock.patch.object(app3, "_load_magnet") as lm3:
-            app3.rb_aria2c.invoke()
-            lm3.assert_not_called()
-        self.assertEqual(app3.var_fmt_status.get(), "尚未載入")
 
     def test_columns_locked_no_drag_or_resize(self):
         """欄位鎖定：表頭不能拖曳調換順序、分隔線不能拖曳改欄寬；資料列不攔。"""
@@ -1779,8 +1779,10 @@ class GuiStage3Tests(unittest.TestCase):
                          [h for h, _ in self.gui._numeric_columns(app.cfg["fmt_headers"])])
         self.assertNotEqual(heads, exp_fmt)                     # 不是後備清單
         # 切到 aria2c 再切回：仍是紀錄的表頭
-        app2.rb_aria2c.invoke()
-        app2.rb_ytdlp.invoke()
+        app2.var_engine_label.set("aria2c")
+        app2._on_engine_selected()
+        app2.var_engine_label.set("yt-dlp")
+        app2._on_engine_selected()
         heads = [app2.tree_formats.heading(c, "text")
                  for c in app2.tree_formats["columns"]]
         self.assertEqual(heads,
@@ -1806,7 +1808,8 @@ class GuiStage3Tests(unittest.TestCase):
         app.fmt_magnet = True
         app.fmt_items = [parsing.FormatItem("1", ["a.mkv", "1 KiB"], -1)]
         with mock.patch.object(app, "_load_formats_ytdlp") as lf:
-            app.rb_ytdlp.invoke()
+            app.var_engine_label.set("yt-dlp")
+            app._on_engine_selected()
             lf.assert_not_called()
         self.assertEqual(heads_of(app)[1:],
                          [h for h, _ in self.gui._numeric_columns(self.gui.FMT_HEADERS)])
@@ -1815,7 +1818,8 @@ class GuiStage3Tests(unittest.TestCase):
         self.assertFalse(app.fmt_magnet)
         # 再切到 aria2c：欄位變 Path/Length，但磁力連結在也不自動抓（手按才載）
         with mock.patch.object(app, "_load_magnet") as lm:
-            app.rb_aria2c.invoke()
+            app.var_engine_label.set("aria2c")
+            app._on_engine_selected()
             lm.assert_not_called()
         self.assertEqual(heads_of(app), ["Path", "Length", ""])
         self.assertEqual(app.tree_formats.column("#0", "width"), exp_path)  # 重設後同樣自動調整

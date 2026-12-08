@@ -229,7 +229,7 @@ class E2ESmokeTests(unittest.TestCase):
         self.app.on_download()
         self.assert_done("yt-dlp 下載（simulate）", 180)
         self.assertEqual(self.app.var_status.get(), "下載完成")
-        self.assertIn("▶", self.app.txt_log.get("1.0", "end"))
+        self.assertIn("> ", self.app.txt_log.get("1.0", "end"))
 
     def test_ytdlp_format_list_e2e(self):
         """真 yt-dlp -F → 表格載入 → 疊選寫 -f、殘留 -f 清除。"""

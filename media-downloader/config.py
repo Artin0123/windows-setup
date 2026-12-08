@@ -72,9 +72,11 @@ def default_output_dir():
 
 
 def parse_output_dir(s):
-    """使用者輸入 → 絕對路徑：空 → ""；展開環境變數後必須是絕對路徑。
+    """使用者輸入 → 絕對路徑：空 → ""；剝除成對引號並展開環境變數後必須是絕對路徑。
     相對名稱（如 R）不猜基準、不默默建夾——回 None 表示不合法，由 UI 提示擋下。"""
     s = (s or "").strip()
+    while len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        s = s[1:-1].strip()
     if not s:
         return ""
     s = os.path.expandvars(s)
