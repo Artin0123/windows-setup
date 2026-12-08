@@ -36,15 +36,6 @@ COL_MIN = theme.px(60)      # 自動欄寬下限（避免空欄塌成一線）
 ERR_TAIL_CHARS = 900       # 失敗訊息只引尾端 N 字（夠看到原因、不淹沒日誌）
 MSG_NO_OUTDIR = "位置未設定：請輸入下載位置或按「預設」"   # 下載 / 開啓資料夾同一套文案
 RADIO_GAP = theme.px(16)   # 頂列單選鈕之間 / 與「下載」鈕的區隔（頂列密度低，刻意比 GAP 寬）
-# 參數選項的引擎歸屬顯示（config.ENGINE_* ↔ 人類可讀；"" = 通用）
-_ENGINE_ANY = "通用"
-_ENGINE_LABELS = {config.ENGINE_YTDLP: "yt-dlp", config.ENGINE_ARIA2: "aria2c"}
-_ENGINE_VALUES = {v: k for k, v in _ENGINE_LABELS.items()}     # 顯示 → 代碼
-
-
-def _engine_label(eng):
-    """引擎代碼 → 顯示文字（"" / 未知 → 通用）。"""
-    return _ENGINE_LABELS.get(eng, _ENGINE_ANY)
 
 _TEMP_PREFIX = "media-downloader-"   # 磁力 .torrent 暫存夾名（後接 pid）
 _TEMP_SWEPT = False                  # 啟動掃描只做一次（每行程）
@@ -552,13 +543,11 @@ class App:
         f.rowconfigure(0, weight=1)
         f.columnconfigure(0, weight=1)
         self.tree_options = ttk.Treeview(f, show="headings", selectmode="browse",
-                                         columns=("name", "args", "engine"))
+                                         columns=("name", "args"))
         self.tree_options.heading("name", text="名稱")
         self.tree_options.heading("args", text="參數")
-        self.tree_options.heading("engine", text="引擎")
         self.tree_options.column("name", anchor="w", stretch=False)
         self.tree_options.column("args", anchor="w", stretch=True)
-        self.tree_options.column("engine", anchor="w", stretch=False)
         self.tree_options.tag_configure("on", background=theme.OPT_ON)
         self.tree_options.grid(row=0, column=0, sticky="nsew")
         self.opt_sb_y = ttk.Scrollbar(f, orient="vertical", command=self.tree_options.yview)
@@ -584,13 +573,6 @@ class App:
         self.var_opt_args = tk.StringVar()
         self.ent_opt_args = theme.dark_entry(edit, textvariable=self.var_opt_args)
         self.ent_opt_args.grid(row=0, column=3, sticky="ew")
-        # 引擎歸屬：通用 = 兩邊都能套；yt-dlp / aria2c = 只在該引擎下可套（套錯引擎會炸）
-        ttk.Label(edit, text="引擎").grid(row=0, column=4, padx=(GAP, 0))
-        self.var_opt_engine = tk.StringVar(value=_ENGINE_ANY)
-        self.cmb_opt_engine = ttk.Combobox(
-            edit, textvariable=self.var_opt_engine, state="readonly", width=8,
-            values=(_ENGINE_ANY,) + tuple(_ENGINE_LABELS.values()))
-        self.cmb_opt_engine.grid(row=0, column=5, padx=(GAP, 0), sticky="w")
         # 按鈕列：左邊文字提示（取代彈窗），右邊 新增 / 編輯（編輯中變「儲存」）/ 刪除
         btns = ttk.Frame(f)
         btns.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(GAP, 0))
@@ -615,10 +597,8 @@ class App:
         t.delete(*t.get_children())
         children = []
         for o in self.cfg.get("options", []):
-            children.append(t.insert(
-                "", "end",
-                values=(o["name"], o["args"], _engine_label(o.get("engine", ""))),
-                tags=("on",) if self._is_option_on(o) else ()))
+            children.append(t.insert("", "end", values=(o["name"], o["args"]),
+                                      tags=("on",) if self._is_option_on(o) else ()))
         t.selection_set([children[i] for i in kept if i < len(children)])
         self._autofit_columns(t)          # 欄寬依實際內容調整（名稱/參數最寬那行為主）
 
@@ -634,11 +614,7 @@ class App:
 
     def _is_option_on(self, o):
         """已套用判定（token 級）：選項 token 序列連續出現在參數列中，且沒有
-        「更長且包含它」的其他選項也套用著（最具體者優先，避免一般版與加速版同時亮）。
-        引擎專用參數在別的引擎下一律不算已套用。"""
-        eng = o.get("engine") or ""
-        if eng and eng != self.var_engine.get():
-            return False
+        「更長且包含它」的其他選項也套用著（最具體者優先，避免一般版與加速版同時亮）。"""
         cur = parsing.ArgsText.tokens(self.var_args.get())
         want = parsing.ArgsText.tokens(o["args"])
         if not parsing.ArgsText.contains(cur, want):
@@ -657,15 +633,8 @@ class App:
             self._toggle_option(self.tree_options.index(iid))
 
     def _toggle_option(self, idx):
-        """單擊 = 套用／取消套用：先移其他已套用（長的先移），再切換自己。
-        引擎專用參數在別的引擎下點擊 → 擋下並提示（參數只對該引擎有意義）。"""
+        """單擊 = 套用／取消套用：先移其他已套用（長的先移），再切換自己。"""
         o = self.cfg["options"][idx]
-        eng = o.get("engine") or ""
-        if eng and eng != self.var_engine.get():
-            self._hint("「%s」是 %s 專用參數（目前引擎：%s）——先切引擎或把選項改成通用"
-                       % (o["name"], _engine_label(eng),
-                          _engine_label(self.var_engine.get())))
-            return
         a = self.var_args.get()
         was_on = self._is_option_on(o)
         for p in sorted(self.cfg["options"],
@@ -691,20 +660,15 @@ class App:
         self.opt_editing = None
         self.btn_opt_edit.configure(text="編輯")
 
-    def _opt_engine_value(self):
-        """編輯列引擎下拉 → 代碼（通用 → ""）。"""
-        return _ENGINE_VALUES.get(self.var_opt_engine.get(), "")
-
-    def _save_option(self, name, args, engine, idx=None):
+    def _save_option(self, name, args, idx=None):
         """新增（idx=None）/ 覆寫（idx=指定）一個選項：驗證、重複檢查、存檔、清編輯列。
-        engine = 引擎歸屬（"" = 通用；yt-dlp / aria2c 專用參數只在該引擎下可套）。
         回傳 None = 成功；字串 = 擋下原因（提示用）。新增與儲存共用同一套流程。"""
         if not name or not args:
             return "名稱與參數都要填寫"
         if any(o["name"] == name and o["args"] == args
                for i, o in enumerate(self.cfg["options"]) if i != idx):
             return "已有相同的項目「%s」" % name
-        item = {"name": name, "args": args, "engine": engine}
+        item = {"name": name, "args": args}
         if idx is None:
             self.cfg["options"].append(item)
         else:
@@ -713,15 +677,13 @@ class App:
         self._pending_delete = None
         self.var_opt_name.set("")
         self.var_opt_args.set("")
-        self.var_opt_engine.set(_ENGINE_ANY)
         return None
 
     def on_option_add(self):
         """新增：一律加新項目後清空編輯列（編輯中按新增 = 離開編輯模式再加）；
         與既有項目完全相同（名稱 + 參數）則擋下，避免編輯列殘留內容重複存入。"""
         name = self.var_opt_name.get().strip()
-        err = self._save_option(name, parsing.ArgsText.norm(self.var_opt_args.get()),
-                                self._opt_engine_value())
+        err = self._save_option(name, parsing.ArgsText.norm(self.var_opt_args.get()))
         if err:
             self._hint("%s，沒有新增" % err)
             return
@@ -739,8 +701,7 @@ class App:
                 return
             name = self.var_opt_name.get().strip()
             err = self._save_option(name,
-                                    parsing.ArgsText.norm(self.var_opt_args.get()),
-                                    self._opt_engine_value(), idx)
+                                    parsing.ArgsText.norm(self.var_opt_args.get()), idx)
             if err:
                 self._hint("%s，沒有儲存" % err)
                 return
@@ -758,7 +719,6 @@ class App:
         self._pending_delete = None
         self.var_opt_name.set(o["name"])
         self.var_opt_args.set(o["args"])
-        self.var_opt_engine.set(_engine_label(o.get("engine", "")))
         self.btn_opt_edit.configure(text="儲存")
         self._hint("正在編輯「%s」，完成後按「儲存」" % o["name"])
         self.ent_opt_name.focus_set()

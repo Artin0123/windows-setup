@@ -46,8 +46,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg["fmt_headers"], [])
         self.assertEqual(len(cfg["options"]), 7)
         self.assertEqual(cfg["options"][0]["name"], "檔案下載 (aria2c)")
-        self.assertEqual(cfg["options"][0]["engine"], "aria2c")   # 預設選項带引擎歸屬
-        self.assertEqual(cfg["options"][1]["engine"], "ytdlp")
         with open(p, "rb") as f:
             raw = f.read()
         self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))       # 無 BOM
@@ -64,8 +62,7 @@ class ConfigTests(unittest.TestCase):
         cfg2 = config.load(p)
         self.assertEqual(cfg2["output_dir"], "D:\\dl")
         self.assertEqual(cfg2["engine"], "aria2c")
-        self.assertEqual(cfg2["options"][-1],
-                         {"name": "自訂", "args": "-f 18", "engine": ""})
+        self.assertEqual(cfg2["options"][-1], {"name": "自訂", "args": "-f 18"})
         self.assertEqual(cfg2["fmt_headers"], ["ID", "EXT", "CH", "PROTO", "TBR"])
         self.assertEqual(len(cfg2["options"]), 8)
 
@@ -87,16 +84,13 @@ class ConfigTests(unittest.TestCase):
         p = self.path()
         with open(p, "w", encoding="utf-8") as f:
             f.write('{"output_dir": 123, "engine": "telnet", '
-                    '"options": [{"name": "ok", "args": "a", "engine": "aria2c"}, '
-                    '{"name": "bad", "args": "b", "engine": "telnet"}, '
-                    '{"name": 5, "args": "c"}, "不是選項"], '
+                    '"options": [{"name": "ok", "args": "a"}, '
+                    '{"name": 5, "args": "b"}, "不是選項"], '
                     '"fmt_headers": ["ID", 7, null, "", "EXT"]}')
         cfg = config.load(p)
         self.assertEqual(cfg["output_dir"], "")
         self.assertEqual(cfg["engine"], "ytdlp")
-        self.assertEqual(cfg["options"],
-                         [{"name": "ok", "args": "a", "engine": "aria2c"},
-                          {"name": "bad", "args": "b", "engine": ""}])   # 壞引擎回退通用
+        self.assertEqual(cfg["options"], [{"name": "ok", "args": "a"}])
         self.assertEqual(cfg["fmt_headers"], ["ID", "EXT"])   # 非字串 / 空欄位剔除
 
     def test_pipe_and_quote_option_names(self):
@@ -903,12 +897,12 @@ class GuiStage3Tests(unittest.TestCase):
         import theme
         cls.tk, cls.gui, cls.theme = tk, gui, theme
 
-    def make_app(self, engine="ytdlp", links="", options=None):
+    def make_app(self, engine="ytdlp", links=""):
         root = self.tk.Tk()
         root.withdraw()               # 一建立就藏：App 初始化裡的 update_idletasks 會短暫映射視窗
         self.theme.apply(root)
         cfg = {"output_dir": "", "engine": engine,
-               "options": options if options is not None else [
+               "options": [
                    {"name": "僅最佳音訊", "args": "-f bestaudio"},
                    {"name": "最佳視訊和音訊", "args": "bestvideo+bestaudio/best"},
                    {"name": "加速版", "args":
@@ -943,31 +937,6 @@ class GuiStage3Tests(unittest.TestCase):
         self.assertFalse(app._is_option_on(app.cfg["options"][2]))
         self.assertTrue(app._is_option_on(app.cfg["options"][1]))
 
-    def test_option_engine_gate(self):
-        """引擎專用參數：别的引擎下點擊 → 擋下並提示；對的引擎下才可套用。"""
-        app = self.make_app(options=[
-            {"name": "aria2c 專用", "args": "-x4 -k2m", "engine": "aria2c"}])
-        app._toggle_option(0)                     # 目前是 yt-dlp 引擎 → 擋下
-        self.assertEqual(app.var_args.get(), "")
-        self.assertIn("專用", app.var_opt_hint.get())
-        self.assertFalse(app._is_option_on(app.cfg["options"][0]))
-        app.var_engine.set(config.ENGINE_ARIA2)  # 切到 aria2c → 可以套用
-        app._toggle_option(0)
-        self.assertEqual(app.var_args.get(), "-x4 -k2m")
-        self.assertTrue(app._is_option_on(app.cfg["options"][0]))
-
-    def test_option_engine_saved_and_reshown(self):
-        """新增時選引擎 → 存進選項；編輯時下拉還原成該引擎。"""
-        app = self.make_app()
-        app.var_opt_name.set("專用參數")
-        app.var_opt_args.set("-x4")
-        app.var_opt_engine.set("aria2c")
-        app.on_option_add()
-        self.assertEqual(app.cfg["options"][-1]["engine"], "aria2c")
-        app.tree_options.selection_set(app.tree_options.get_children()[-1])
-        app.on_option_edit()
-        self.assertEqual(app.var_opt_engine.get(), "aria2c")
-
     def test_option_with_format_replaces_f(self):
         app = self.make_app()
         app.var_args.set("-f 18 --write-thumbnail")
@@ -988,7 +957,7 @@ class GuiStage3Tests(unittest.TestCase):
         app.var_opt_name.set("新項目")
         app.on_option_add()
         self.assertEqual(app.cfg["options"][-1],
-                         {"name": "新項目", "args": "-f bestaudio", "engine": ""})
+                         {"name": "新項目", "args": "-f bestaudio"})
         self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")   # 已離開編輯模式
 
     def test_option_save_blocks_duplicate(self):
@@ -1009,7 +978,7 @@ class GuiStage3Tests(unittest.TestCase):
         app2.on_option_edit()                                  # 原樣按「儲存」
         self.assertIn("已儲存", app2.var_opt_hint.get())
         self.assertEqual(app2.cfg["options"][0],
-                         {"name": "僅最佳音訊", "args": "-f bestaudio", "engine": ""})
+                         {"name": "僅最佳音訊", "args": "-f bestaudio"})
 
     def test_default_outdir_button(self):
         """「預設」按鈕：一按就填成 Downloads 並存回，狀態列回報；再按一次冪等。"""
@@ -1122,8 +1091,7 @@ class GuiStage3Tests(unittest.TestCase):
         app.var_opt_name.set("改名")
         app.var_opt_args.set("-f 140")
         app.on_option_edit()                     # 編輯中 → 這次是「儲存」
-        self.assertEqual(app.cfg["options"][0],
-                         {"name": "改名", "args": "-f 140", "engine": ""})
+        self.assertEqual(app.cfg["options"][0], {"name": "改名", "args": "-f 140"})
         self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")
         self.assertIsNone(app.opt_editing)
         self.assertEqual(app.var_opt_name.get(), "")     # 存完清空
@@ -1138,8 +1106,7 @@ class GuiStage3Tests(unittest.TestCase):
         app.var_opt_name.set("自訂")
         app.var_opt_args.set("-f 22")
         app.on_option_add()                     # 新增：一律加新項目並清空
-        self.assertEqual(app.cfg["options"][-1],
-                         {"name": "自訂", "args": "-f 22", "engine": ""})
+        self.assertEqual(app.cfg["options"][-1], {"name": "自訂", "args": "-f 22"})
         self.assertEqual(app.var_opt_name.get(), "")
         self.assertEqual(app.var_opt_args.get(), "")
         self.assertIn("已新增", app.var_opt_hint.get())

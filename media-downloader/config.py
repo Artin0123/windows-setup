@@ -17,25 +17,21 @@ ENGINE_ARIA2 = "aria2c"
 ENGINES = (ENGINE_YTDLP, ENGINE_ARIA2)
 
 DEFAULT_OPTIONS = [
-    {"name": "檔案下載 (aria2c)", "engine": ENGINE_ARIA2,
+    {"name": "檔案下載 (aria2c)",
      "args": '-o "%(title)s.%(ext)s" -x4 -k2m --max-tries=2 --connect-timeout=5 --timeout=5'},
-    {"name": "僅最佳音訊", "engine": ENGINE_YTDLP, "args": "-f bestaudio"},
-    {"name": "最佳視訊和音訊", "engine": ENGINE_YTDLP,
-     "args": "bestvideo+bestaudio/best"},
-    {"name": "最佳視訊和音訊 (+ aria2c)", "engine": ENGINE_YTDLP,
+    {"name": "僅最佳音訊", "args": "-f bestaudio"},
+    {"name": "最佳視訊和音訊", "args": "bestvideo+bestaudio/best"},
+    {"name": "最佳視訊和音訊 (+ aria2c)",
      "args": 'bestvideo+bestaudio/best --downloader aria2c --downloader-args "aria2c:-x4 -k2m"'},
-    {"name": "1080p mp4 視訊 + 最佳音訊", "engine": ENGINE_YTDLP,
+    {"name": "1080p mp4 視訊 + 最佳音訊",
      "args": "bestvideo[format_note*=1080p][ext=mp4]+bestaudio"},
-    {"name": "下載縮圖", "engine": ENGINE_YTDLP,
-     "args": "--write-thumbnail --skip-download"},
-    {"name": "下載所有字幕", "engine": ENGINE_YTDLP,
-     "args": "--write-all-subs --skip-download"},
+    {"name": "下載縮圖", "args": "--write-thumbnail --skip-download"},
+    {"name": "下載所有字幕", "args": "--write-all-subs --skip-download"},
 ]
 
 
 def default():
-    """預設設定（深複製，改了不會污染 DEFAULT_OPTIONS）。
-    選項含 engine 歸屬："" = 通用、ytdlp / aria2c = 只在該引擎下可套用。"""
+    """預設設定（深複製，改了不會污染 DEFAULT_OPTIONS）。"""
     return {"output_dir": "", "engine": ENGINE_YTDLP,
             "options": [dict(o) for o in DEFAULT_OPTIONS],
             "fmt_headers": []}    # yt-dlp 實際表頭（載入清單後記下，下次當預設）
@@ -103,12 +99,9 @@ def normalize(data):
         cfg["engine"] = data["engine"]
     opts = data.get("options")
     if isinstance(opts, list):
-        cfg["options"] = [
-            {"name": o["name"], "args": o["args"],
-             "engine": o["engine"] if o.get("engine") in ENGINES else ""}
-            for o in opts
-            if isinstance(o, dict) and isinstance(o.get("name"), str)
-            and isinstance(o.get("args"), str)]
+        cfg["options"] = [{"name": o["name"], "args": o["args"]} for o in opts
+                           if isinstance(o, dict) and isinstance(o.get("name"), str)
+                           and isinstance(o.get("args"), str)]
     hs = data.get("fmt_headers")
     if isinstance(hs, list):
         cfg["fmt_headers"] = [h for h in hs if isinstance(h, str) and h.strip()]
