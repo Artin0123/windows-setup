@@ -743,18 +743,28 @@ class GuiAppTests(unittest.TestCase):
         import gui
         import theme
         cls.tk, cls.gui, cls.theme = tk, gui, theme
+        # 全類共用一顆 root：Tk() 建立與 theme.apply 是每測試的最大成本，
+        # 換 App 不換 root（make_app 會先清掉上一個 App 的 widget）
+        cls._root = cls.tk.Tk()
+        cls._root.withdraw()
+        cls.theme.apply(cls._root)
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls._root.destroy()
+        except Exception:
+            pass
 
     def make_app(self, tools, engine="ytdlp"):
-        root = self.tk.Tk()
-        root.withdraw()               # 一建立就藏：App 初始化裡的 update_idletasks 會短暫映射視窗
-        self.theme.apply(root)
+        for w in self._root.winfo_children():
+            w.destroy()               # 舊 App 的 widget 清乾淨，root 與主題重用
         cfg = {"output_dir": "", "engine": engine,
                "options": [{"name": "o", "args": "-f 18"}]}
         # 雙保險：測試中 config.save 一律攔下，端保不會碰真檔
         with mock.patch.object(config, "save") as save_mock:
-            app = self.gui.App(root, tools=tools, cfg=cfg)
+            app = self.gui.App(self._root, tools=tools, cfg=cfg)
         save_mock.assert_not_called()
-        self.addCleanup(root.destroy)
         app.root.update()
         return app
 
@@ -846,6 +856,54 @@ class GuiAppTests(unittest.TestCase):
         self.assertIn(str(self.theme.FONT_SIZE), res.split())
         self.assertEqual(style.lookup("Treeview", "font"), res)  # 與資料列同一套
 
+    def test_heading_pad_formula(self):
+        """表頭 padding 公式（Tk 9 源碼：儲存格内縮 round(4×level) − clam border 2px）。
+        100% 恰回 Tk 8.6 時代的舊校準值 2px。"""
+        self.assertEqual(self.theme.heading_pad(1.0), 2)
+        self.assertEqual(self.theme.heading_pad(1.25), 3)
+        self.assertEqual(self.theme.heading_pad(1.5), 4)
+        self.assertEqual(self.theme.heading_pad(2.0), 6)
+        self.assertEqual(self.theme.HEAD_PAD,
+                         self.theme.heading_pad(self.theme.SCALE))
+        # TEXT_INSET（單側内縮）= HEAD_PAD + clam border 2px = round(4×等級)
+        self.assertEqual(self.theme.TEXT_INSET, self.theme.HEAD_PAD + 2)
+
+    def test_button_style_uniform(self):
+        """所有按鈕統一：同 TButton 樣式、同請求寬度（焦點環已停用——
+        被點遠/聚焦的按鈕不得多出一圈内框，全按鈕任何狀態外觀一致）。"""
+        from tkinter import ttk
+        app = self.make_app(self.TOOLS_ALL)
+        app.root.update_idletasks()
+        stack = list(app.root.winfo_children())
+        btns = []
+        while stack:
+            w = stack.pop()
+            if isinstance(w, ttk.Button):
+                btns.append(w)
+            stack.extend(w.winfo_children())
+        self.assertGreaterEqual(len(btns), 9)   # 下載/儲存/填入預設/開啓位置/載入
+        # 清單/新增/編輯/刪除/清除日誌
+        self.assertEqual(len({b.winfo_reqwidth() for b in btns}), 1)
+        self.assertEqual({str(b.cget("style")) or "TButton" for b in btns},
+                         {"TButton"})   # 没有任何按鈕掛獨立樣式
+
+    def test_stretch_fill_column(self):
+        """每張表必有一個 stretch 欄吃餘寬：表頭帶與列底色只畫到欄寬總和
+        （源碼 DrawHeadings/DrawItem 以 TreeWidth 為界），没 stretch 欄時
+        右緣會露出視窗底色形成斷層。yt-dlp 表選 MORE INFO，没時退最後欄；
+        樹模式靠 #0 樹欄（值欄不設）。"""
+        app = self.make_app(self.TOOLS_ALL)
+        st = lambda c: str(app.tree_formats.column(c, "stretch"))
+        # 有 MORE INFO：它 stretch；最後欄（表題留白的單位欄）不 stretch
+        app._fmt_setup_columns(["ID", "MORE INFO", "FILESIZE"])
+        self.assertEqual(st("c1"), "1")        # MORE INFO 吃餘寬
+        self.assertEqual(st("c2"), "0")        # FILESIZE 數字欄
+        self.assertEqual(st("c3"), "0")        # 單位欄（最後欄也不接手）
+        # 沒有 MORE INFO：退用最後欄（單位欄也得上）——不能没有 stretch 欄
+        app._fmt_setup_columns(["ID", "FILESIZE"])
+        self.assertEqual(st("c0"), "0")
+        self.assertEqual(st("c2"), "1")        # 最後欄接手
+
     def test_scrollbar_visible_logic(self):
         """捲軸顯示決策（純邏輯，不映射任何視窗就能驗「顯示」分支）。"""
         class FakeWidget:
@@ -896,11 +954,25 @@ class GuiStage3Tests(unittest.TestCase):
         import gui
         import theme
         cls.tk, cls.gui, cls.theme = tk, gui, theme
+        # 全類共用一顆 root：Tk() 建立與 theme.apply 是每測試的最大成本，
+        # 換 App 不換 root（make_app 會先清掉上一個 App 的 widget）
+        cls._root = cls.tk.Tk()
+        cls._root.withdraw()
+        cls.theme.apply(cls._root)
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls._root.destroy()
+        except Exception:
+            pass
 
     def make_app(self, engine="ytdlp", links=""):
-        root = self.tk.Tk()
-        root.withdraw()               # 一建立就藏：App 初始化裡的 update_idletasks 會短暫映射視窗
-        self.theme.apply(root)
+        prev = getattr(self, "_app", None)
+        if prev is not None:
+            prev._cancel_poll()      # 共用 root 上殘留的 after 計時器不能帶進下一個測試
+        for w in self._root.winfo_children():
+            w.destroy()               # 舊 App 的 widget 清乾淨，root 與主題重用
         cfg = {"output_dir": "", "engine": engine,
                "options": [
                    {"name": "僅最佳音訊", "args": "-f bestaudio"},
@@ -909,9 +981,9 @@ class GuiStage3Tests(unittest.TestCase):
                     'bestvideo+bestaudio/best --downloader aria2c --downloader-args "aria2c:-x4 -k2m"'},
                ]}
         with mock.patch.object(config, "save") as save_mock:
-            app = self.gui.App(root, tools=self.TOOLS_ALL, cfg=cfg)
+            app = self.gui.App(self._root, tools=self.TOOLS_ALL, cfg=cfg)
         save_mock.assert_not_called()
-        self.addCleanup(root.destroy)
+        self._app = app
         if links:
             app.var_links.set(links)
         app.root.update()
@@ -927,6 +999,18 @@ class GuiStage3Tests(unittest.TestCase):
         app._toggle_option(1)                     # 再點一次 → 取消套用
         self.assertEqual(app.var_args.get(), "")
         self.assertFalse(app._is_option_on(app.cfg["options"][1]))
+
+    def test_option_toggle_cancel_leaves_no_leftover(self):
+        """取消「加速版」不得殘留 --downloader 碎片、更不得越取消越多：
+        一般版的 token 序列就存在於加速版字串内，預移其他選項時若只看
+        token 子序列會先砍壞加速版的連續序列，之後移除加速版時匹配不到
+        而殘留碎片，下农套用又整串接上去——每循環淨增一套參數。"""
+        app = self.make_app()
+        for _ in range(3):
+            app._toggle_option(2)               # 套用加速版
+            self.assertEqual(app.var_args.get(), app.cfg["options"][2]["args"])
+            app._toggle_option(2)               # 取消 → 必須回到空
+            self.assertEqual(app.var_args.get(), "")
 
     def test_option_toggle_switches_to_most_specific(self):
         app = self.make_app()
@@ -981,7 +1065,7 @@ class GuiStage3Tests(unittest.TestCase):
                          {"name": "僅最佳音訊", "args": "-f bestaudio"})
 
     def test_default_outdir_button(self):
-        """「預設」按鈕：一按就填成 Downloads 並存回，狀態列回報；再按一次冪等。"""
+        """「填入預設」：只填欄位不存檔；確認仍走「儲存」；再按一次冪等。"""
         app = self.make_app()
         default = os.path.join(os.path.expanduser("~"), "Downloads")
         self.assertIsNotNone(app.btn_default_outdir)
@@ -989,11 +1073,13 @@ class GuiStage3Tests(unittest.TestCase):
         app.cfg["output_dir"] = "D:\\舊的"
         app.on_fill_default_outdir()
         self.assertEqual(app.var_outdir.get(), default)     # 欄位填入預設路徑
-        self.assertEqual(app.cfg["output_dir"], default)   # 且直接存回
-        self.assertIn("已儲存", app.var_status.get())
-        self.assertIn(default, app.var_status.get())
-        app.on_fill_default_outdir()                       # 再按一次：不重複寫檔、狀態照舊
+        self.assertEqual(app.cfg["output_dir"], "D:\\舊的")  # 没存檔：確認走「儲存」
+        self.assertIn("填入預設", app.var_status.get())
+        app.on_fill_default_outdir()                       # 再按一次：填欄位幂等
+        self.assertEqual(app.var_outdir.get(), default)
+        app.on_save_path()                                  # 「儲存」才真正寫入
         self.assertEqual(app.cfg["output_dir"], default)
+        self.assertIn("已儲存", app.var_status.get())
 
     def test_output_dir_save_button_semantics(self):
         """位置欄：未設定就空著（不自動填預設路徑）；「儲存」按鈕 / Enter 才確認；
@@ -1075,10 +1161,10 @@ class GuiStage3Tests(unittest.TestCase):
         self.assertIsNone(app.job)
         self.assertIn("無法建立下載資料夾", app.txt_log.get("1.0", "end"))
         self.assertIn(bad, app.txt_log.get("1.0", "end"))   # 日誌有完整路徑
-        # 開啟資料夾同樣只提示不彈窗
+        # 開啟位置同樣只提示不彈窗
         app.on_open_folder()
-        self.assertIn("無法開啟資料夾", app.var_status.get())
-        self.assertIn("無法開啟資料夾", app.txt_log.get("1.0", "end"))
+        self.assertIn("無法開啟位置", app.var_status.get())
+        self.assertIn("無法開啟位置", app.txt_log.get("1.0", "end"))
 
     def test_option_edit_becomes_save_and_updates(self):
         """「編輯」載入選中列後變「儲存」；再按一次存回。沒選取 → 左側提示不彈窗。"""
@@ -1122,6 +1208,72 @@ class GuiStage3Tests(unittest.TestCase):
         app.on_option_delete()
         self.assertEqual(len(app.cfg["options"]), 3)
         self.assertIn("已刪除", app.var_opt_hint.get())
+
+    def test_option_delete_becomes_clear_with_field_content(self):
+        """第三顆鈕三態：框空「刪除」（兩段式確認）；没編輯但有草稿「清空」
+        （清欄位不删項目）；編輯中「取消」（放棄編輯：清欄＋離開編輯模式）。"""
+        app = self.make_app()
+        self.assertEqual(app.btn_opt_del.cget("text"), "刪除")   # 框空
+        app.var_opt_name.set("草稿")
+        self.assertEqual(app.btn_opt_del.cget("text"), "清空")
+        app.var_opt_name.set("   ")                          # 只剩空白 → 刪除
+        self.assertEqual(app.btn_opt_del.cget("text"), "刪除")
+        app.var_opt_args.set("-f 22")
+        self.assertEqual(app.btn_opt_del.cget("text"), "清空")
+        n = len(app.cfg["options"])
+        app.on_option_delete()                              # 這時按 = 清空草稿
+        self.assertEqual(app.var_opt_name.get(), "")
+        self.assertEqual(app.var_opt_args.get(), "")
+        self.assertEqual(len(app.cfg["options"]), n)      # 没有删項目
+        self.assertIn("已清空", app.var_opt_hint.get())
+        self.assertEqual(app.btn_opt_del.cget("text"), "刪除")   # 變回刪除
+        # 編輯載入 → 編輯中 →「取消」：放棄編輯（清欄＋離開編輯模式）
+        app.tree_options.selection_set(app.tree_options.get_children()[0])
+        app.on_option_edit()
+        self.assertEqual(app.btn_opt_del.cget("text"), "取消")
+        app.on_option_delete()
+        self.assertEqual(app.var_opt_name.get(), "")
+        self.assertIsNone(app.opt_editing)
+        self.assertIn("已取消編輯", app.var_opt_hint.get())
+        self.assertEqual(app.btn_opt_del.cget("text"), "刪除")
+        # 框空 → 刪除：第一次提示、同一列再按一次才刪（原有行為）
+        app.tree_options.selection_set(app.tree_options.get_children()[0])
+        app.on_option_delete()
+        self.assertIn("再按一次", app.var_opt_hint.get())
+        app.on_option_delete()
+        self.assertEqual(len(app.cfg["options"]), n - 1)
+
+    def test_delete_confirm_cancel(self):
+        """刪除第一次按下後的等待確認狀態：選取换列 → 作廢（提示清空、
+        編輯鈕從「取消」還原「編輯」）；按「取消」（這時的編輯鈕）→ 主動作廢；
+        作廢後再按刪除 → 重新等待，不會直接刪。"""
+        app = self.make_app()
+        app.tree_options.selection_set(app.tree_options.get_children()[0])
+        app.root.update()
+        app.on_option_delete()                      # 第一次：等待確認
+        self.assertIn("再按一次", app.var_opt_hint.get())
+        self.assertEqual(app.btn_opt_edit.cget("text"), "取消")
+        # 選取换列 → 等待狀態作廢
+        app.tree_options.selection_set(app.tree_options.get_children()[1])
+        app.root.update()                      # <<TreeviewSelect>> 是非同步事件
+        self.assertIsNone(app._pending_delete)
+        self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")
+        self.assertEqual(app.var_opt_hint.get(), "")
+        # 主動取消：重新等待後按「取消」
+        app.tree_options.selection_set(app.tree_options.get_children()[0])
+        app.root.update()
+        app.on_option_delete()
+        app.on_option_edit()                        # 這時是「取消」
+        self.assertIsNone(app._pending_delete)
+        self.assertIn("已取消刪除", app.var_opt_hint.get())
+        self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")
+        # 作廢後再按刪除 → 重新等待（不會直接刪）
+        app.on_option_delete()
+        self.assertEqual(len(app.cfg["options"]), 3)
+        self.assertIn("再按一次", app.var_opt_hint.get())
+        app.on_option_delete()                      # 同一列再按一次 → 真的刪
+        self.assertEqual(len(app.cfg["options"]), 2)
+        self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")   # 刪掉後還原
 
     # ---------------- 格式選取
 
@@ -1171,6 +1323,183 @@ class GuiStage3Tests(unittest.TestCase):
 
     # ---------------- 連結框：單行 / 清單檔模式
 
+    def test_multiline_paste_rejected_with_hint(self):
+        """單行 Entry 紀律：多行貼上整份退回（畫面＝内容＝原狀態）且狀態列指路；
+        外圍換行（複製連結常帶尾換行）修剪後照收。連結 / 參數兩框同規。"""
+        app = self.make_app(links="https://a.com/1")
+        app.var_links.set("https://a.com/1\r\nhttps://b.com/2")   # 換行在中間 → 整份退回
+        self.assertEqual(app.var_links.get(), "https://a.com/1")  # 退回原内容
+        self.assertIn("清單檔", app.var_status.get())
+        app.var_links.set("  https://b.com/2\r\n ")               # 只有外圍 → 修剪後照收
+        self.assertEqual(app.var_links.get(), "https://b.com/2")
+        app.var_args.set("-f 18")                                 # 先建立原内容
+        app.var_args.set("-f 18\r\n--write-thumbnail")           # 參數框同規：退回原内容
+        self.assertEqual(app.var_args.get(), "-f 18")
+        self.assertIn("多行", app.var_status.get())
+        app.var_args.set("  -f 140 \r\n")                       # 參數外圍 → 修剪照收
+        self.assertEqual(app.var_args.get(), "-f 140")
+        app.on_download()                              # 退回 / 修剪後照常可用
+        self.assertIn("位置未設定", app.var_status.get())
+
+    def test_multiline_list_file_downloads_every_entry(self):
+        """後端多行版本釘死：清單檔（多行、# 註解、CRLF）才是多行的家——
+        前端單行紀律只存在於輸入回呼，不得外溢；下載把檔内每一筆照原序寫進 batch。"""
+        tmp = tempfile.mkdtemp(prefix="md-mlfile-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        p = os.path.join(tmp, "list.txt")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("# 我的清單\r\n"
+                    "https://a.com/1\r\n"
+                    "https://A.COM/1\r\n"          # 大小寫重複 → 去重
+                    "magnet:?xt=urn:btih:" + "0" * 40 + "\r\n")
+        out_tmp = tempfile.mkdtemp(prefix="md-out-")
+        self.addCleanup(shutil.rmtree, out_tmp, ignore_errors=True)
+        app = self.make_app(engine="aria2c", links=p)   # 連結框放的是檔案路徑
+        app.var_outdir.set(out_tmp)
+
+        class FakeJob:
+            argvs = []
+
+            def __init__(self, argv):
+                self.argv = argv
+                self.queue = queue_mod.Queue()
+                FakeJob.argvs.append(argv)
+
+            def start(self):
+                return True
+
+            def cancel(self):
+                pass
+
+        with mock.patch.object(runner, "DownloadJob", FakeJob):
+            app.on_download()
+            batch = FakeJob.argvs[-1][-1]
+            with open(batch, "rb") as f:
+                content = f.read()                     # 原序、去重、註解剔除、CRLF
+            self.assertEqual(content,
+                             ("https://a.com/1\r\n"
+                              "magnet:?xt=urn:btih:" + "0" * 40 + "\r\n"
+                              ).encode("utf-8"))
+            app.job.queue.put(("done", 0))
+            app._poll_job()                           # 收尾刪 batch 暫存檔
+        self.assertIsNone(app.job)
+        self.assertFalse(os.path.exists(batch))
+
+    def test_ytdlp_numeric_split(self):
+        """只有位元組大小（FILESIZE）拆「數字｜單位」；TBR/VBR/ABR/ASR 整欄靠左原樣。
+        没空白的 49.78MiB / 500k 也切得開；切不出數字的照原欄；表頭序列與
+        儲存格展開互為鏡像；顯示層塞的是拆過的 values。"""
+        split = self.gui._split_num_unit
+        self.assertEqual(split("49.78MiB"), ("49.78", "MiB"))
+        self.assertEqual(split("500k"), ("500", "k"))
+        self.assertEqual(split("3.43 MiB"), ("3.43", "MiB"))    # 有空白也行
+        self.assertEqual(split(""), ("", ""))
+        self.assertEqual(split("unknown"), ("unknown", ""))    # 沒數字 → 不拆
+        heads = ["ID", "FILESIZE", "TBR", "VBR", "ABR", "ASR"]
+        cells = ["140", "3.43MiB", "129k", "131k", "128k", "44100Hz"]
+        self.assertEqual(
+            self.gui._expand_numeric_cells(heads, cells),
+            ["140", "129k", "131k", "128k", "44100Hz", "3.43", "MiB"])
+        self.assertEqual(
+            [h for h, _ in self.gui._numeric_columns(heads)],
+            ["ID", "TBR", "VBR", "ABR", "ASR", "FILESIZE", ""])
+        # 顯示層：FILESIZE 移到最右（檔案總管制式）再拆（3.43 | MiB）；
+        # TBR 等照原生順序整欄靠左原樣
+        app = self.make_app(links="https://a.com/1")
+        url = "https://a.com/1"
+        W = (9, 6, 10, 8, 8, 8, 8)
+        out = (_ljust_row(W, ("ID", "EXT", "FILESIZE", "TBR", "VBR", "ABR",
+                              "ASR")) + "\n"
+               + "─" * 40 + "\n"
+               + _ljust_row(W, ("18", "mp4", "3.43MiB", "500k", "131k", "128k",
+                                "44.1kHz")) + "\n")
+        app.fmt_source = url
+        app._finish_list_ytdlp(url, True, 0, out, "", False)
+        v = app.tree_formats.set(app.tree_formats.get_children("")[0])
+        self.assertEqual(v["c2"], "500k")     # TBR：整欄原樣靠左（原生順序）
+        self.assertEqual(v["c6"], "3.43")     # FILESIZE 數字欄（移到最右）
+        self.assertEqual(v["c7"], "MiB")      # FILESIZE 單位欄（最末）
+        # 配對欄間隔一致：F→數字 = 一個標準欄間隔；表題完整可見（兩側内縮 2×TEXT_INSET）；
+        # 單位欄 = 內容+間隔、無下限
+        f = app._ui_font
+        self.assertEqual(app.tree_formats.column("c6", "width"),
+                         max(f.measure("3.43") + self.gui.COL_PAD,
+                             f.measure("FILESIZE") + 2 * self.theme.TEXT_INSET))
+        self.assertEqual(app.tree_formats.column("c7", "width"),
+                         f.measure("MiB") + self.gui.COL_PAD)
+
+    def test_torrent_tree_rows(self):
+        """磁力檔案樹（純邏輯）：資料夾獨立一列（子孫合計）、檔案以 ancestors
+        標明歸屬（Treeview 原生縮排用，不用字符拼樹）；順序 = 首次出現、同資料夾收成連續區塊。"""
+        def ent(i, path, n):
+            return magnet.TorrentEntry(i, path, n, False)
+        rows = self.gui._torrent_tree_rows([
+            ent(1, "top.mkv", 300),
+            ent(2, "d1/f3.mkv", 100),
+            ent(3, "d1/d2/f1.mkv", 40),
+            ent(4, "d1/d2/f2.mkv", 60),
+            ent(5, "d1/x.srt", 10),
+        ])
+        self.assertEqual(rows, [
+            (False, "1", "top.mkv", "300", "B", ()),
+            (True, None, "d1", "210", "B", ()),
+            (False, "2", "f3.mkv", "100", "B", ("d1",)),
+            (True, None, "d2", "100", "B", ("d1",)),
+            (False, "3", "f1.mkv", "40", "B", ("d1", "d2")),
+            (False, "4", "f2.mkv", "60", "B", ("d1", "d2")),
+            (False, "5", "x.srt", "10", "B", ("d1",)),
+        ])
+        # 混單位：數字與單位各自成欄——靠「數字欄靠右、單位欄靠左」對齊
+        #（比例字體下單欄字符補寬永遠對不齊）
+        rows = self.gui._torrent_tree_rows([
+            ent(1, "a.bin", 418),
+            ent(2, "b.bin", 8079),            # 7.9 KiB
+            ent(3, "c.bin", 1149763647),     # 1.07 GiB
+        ])
+        self.assertEqual([(r[3], r[4]) for r in rows],
+                         [("418", "B"), ("7.9", "KiB"), ("1.07", "GiB")])
+
+    def test_magnet_tree_display_and_selection(self):
+        """樹狀磁力清單：資料夾列不可選（點了沒反應）；檔案列寫入的
+        仍是原始 --select-file 索引（與顯示位置無關）。"""
+        h = "5e" * 20
+        url = "magnet:?xt=urn:btih:" + h.upper()
+        info = bd([("name", bs("root")),
+                   ("files", bl([
+                       bd([("length", bi(100)),
+                           ("path", bl([bs("root"), bs("a.mkv")]))]),
+                       bd([("length", bi(200)),
+                           ("path", bl([bs("root"), bs("sub"), bs("b.mkv")]))]),
+                   ]))])
+        ti = magnet.torrent_info(bd([("info", info)]))
+        app = self.make_app(engine="aria2c", links=url)
+        app.fmt_source = url
+        app._finish_list_magnet(url, ti, False, 0, "")
+        # 原生樹：Path 走 #0 樹欄；sub 是 parent（不可選）、b.mkv 掛在底下
+        show = str(app.tree_formats.cget("show"))
+        self.assertIn("tree", show)
+        self.assertIn("headings", show)
+        self.assertEqual(app.tree_formats.heading("#0", "text"), "Path")
+        self.assertEqual(app.tree_formats.item("0", "text"), "a.mkv")
+        self.assertEqual(app.tree_formats.item("d0", "text"), "sub")
+        self.assertEqual(list(app.tree_formats.get_children("d0")), ["1"])
+        self.assertEqual(app.tree_formats.item("1", "text"), "b.mkv")
+        self.assertEqual(app.tree_formats.set("d0")["c0"], "200")   # 數字欄
+        self.assertEqual(app.tree_formats.set("d0")["c1"], "B")    # 單位欄
+        f = app._ui_font
+        self.assertEqual(app.tree_formats.column("c0", "width"),
+                         max(f.measure("200") + self.gui.COL_PAD,
+                             f.measure("Length") + 2 * self.theme.TEXT_INSET))
+        self.assertEqual(app.tree_formats.column("c1", "width"),
+                         f.measure("B") + self.gui.COL_PAD)
+        self.assertEqual([it.code for it in app.fmt_items], ["1", "2"])   # 原始索引
+        app._toggle_format(1)                    # 點 b.mkv → --select-file=原始索引 2
+        self.assertEqual(parsing.ArgsText.get_select_file(app.var_args.get()), "2")
+        ev = mock.Mock()
+        with mock.patch.object(app.tree_formats, "identify_row", return_value="d0"):
+            app._on_formats_click(ev)            # 資料夾列：點了沒反應
+        self.assertEqual(app.fmt_codes, {"2"})
+
     def test_links_box_reads_list_file(self):
         """輸入清單檔路徑 → 下載讀檔內容；清單功能（格式/磁力）停用。"""
         tmp = tempfile.mkdtemp(prefix="md-links-")
@@ -1195,9 +1524,10 @@ class GuiStage3Tests(unittest.TestCase):
         app.var_links.set("https://a.com/1 https://b.com/2")   # 多連結 → 擋
         app.on_load_list()
         self.assertIn("多個連結", app.var_fmt_status.get())
-        app.var_links.set("https://a.com/1\r\nhttps://b.com/2")  # 多行貼上 → 擋
+        app.var_links.set("https://a.com/1\r\nhttps://b.com/2")   # 多行貼上 → 整份退回
+        self.assertEqual(app.var_links.get(), "https://a.com/1 https://b.com/2")  # 退回原内容
         app.on_load_list()
-        self.assertIn("多行內容", app.var_fmt_status.get())
+        self.assertIn("多個連結", app.var_fmt_status.get())
         app.var_links.set("https://a.com/1")        # 單一直接連結 → 放行
         with mock.patch.object(app, "_load_formats_ytdlp") as lf:
             app.on_load_list()
@@ -1260,9 +1590,10 @@ class GuiStage3Tests(unittest.TestCase):
             lf.assert_not_called()
         self.assertEqual(app.cfg["engine"], "aria2c")
         self.assertEqual(app.var_fmt_status.get(), "尚未載入")
-        heads = [app.tree_formats.heading(c, "text")
-                 for c in app.tree_formats["columns"]]
-        self.assertEqual(heads, ["檔案", "大小"])          # 欄位仍跟引擎走
+        heads = ([app.tree_formats.heading("#0", "text")] +
+                 [app.tree_formats.heading(c, "text")
+                  for c in app.tree_formats["columns"]])
+        self.assertEqual(heads, ["Path", "Length", ""])      # 欄位仍跟引擎走（單位欄留白）
         # 切回 yt-dlp 同樣不發抓取
         with mock.patch.object(app, "_load_magnet") as lm, \
              mock.patch.object(app, "_load_formats_ytdlp") as lf:
@@ -1313,22 +1644,42 @@ class GuiStage3Tests(unittest.TestCase):
                                return_value="cell"):
             self.assertIsNone(app._lock_columns_motion(ev))
 
-    def test_more_info_left_others_center(self):
-        """對齊規則：MORE INFO 靠左（表頭同步），其餘欄位置中（含磁力欄位）。"""
+    def test_column_alignment_rules(self):
+        """對齊（檔案總管制式）：表頭與內容一律靠左，唯數值欄的數字靠右、
+        單位靠左；磁力 Path 靠左 / Length 靠右。"""
         app = self.make_app(links="https://a.com/1")
-        app._fmt_setup_columns(["ID", "EXT", "MORE INFO"])
+        app._fmt_setup_columns(["ID", "FILESIZE", "MORE INFO"])
         col = lambda c, opt: str(app.tree_formats.column(c, opt))   # Tk 9 回傳 Tcl 物件
         head = lambda c: str(app.tree_formats.heading(c, "anchor"))
-        self.assertEqual(col("c0", "anchor"), "center")
-        self.assertEqual(col("c1", "anchor"), "center")
-        self.assertEqual(col("c2", "anchor"), "w")
-        self.assertEqual(head("c0"), "center")
-        self.assertEqual(head("c2"), "w")
-        # 磁力欄位也置中
-        app._fmt_setup_columns(["檔案", "大小"], stretch_first=True)
-        self.assertEqual(col("c0", "anchor"), "center")
-        self.assertEqual(col("c1", "anchor"), "center")
-        self.assertEqual(head("c1"), "center")
+        # 顯示順序：FILESIZE 移到最右 → ID、MORE INFO、FILESIZE、單位欄
+        self.assertEqual(col("c0", "anchor"), "w")          # ID：靠左
+        self.assertEqual(col("c1", "anchor"), "w")          # MORE INFO：靠左
+        self.assertEqual(col("c2", "anchor"), "e")          # FILESIZE 數字欄靠右（最右）
+        self.assertEqual(col("c3", "anchor"), "w")          # FILESIZE 單位欄靠左
+        self.assertEqual(head("c0"), "w")                   # 表頭靠左（儲存格也靠左）
+        self.assertEqual(head("c2"), "w")                   # 表頭靠左（儲存格靠右）
+        self.assertEqual(str(app.tree_formats.heading("c3", "text")), "")  # 單位欄表頭留白
+        self.assertEqual(str(app.tree_formats.heading("c2", "text")), "FILESIZE")
+        # 磁力表：Path 走 #0 樹欄（靠左）、Length 靠右（aria2c -S 的原生字彙）
+        app2 = self.make_app(engine="aria2c")
+        show = str(app2.tree_formats.cget("show"))
+        self.assertIn("tree", show)
+        self.assertIn("headings", show)
+        self.assertEqual(app2.tree_formats.heading("#0", "text"), "Path")
+        self.assertEqual(str(app2.tree_formats.heading("#0", "anchor")), "w")
+        self.assertEqual(str(app2.tree_formats.column("#0", "anchor")), "w")
+        self.assertEqual([app2.tree_formats.heading(c, "text")
+                          for c in app2.tree_formats["columns"]],
+                         ["Length", ""])                     # 單位欄表頭留白
+        self.assertEqual(str(app2.tree_formats.column("c0", "anchor")), "e")   # 數字靠右
+        self.assertEqual(str(app2.tree_formats.column("c1", "anchor")), "w")   # 單位靠左
+        self.assertEqual(str(app2.tree_formats.heading("c0", "anchor")),
+                         "w")                               # 表頭一律靠左（儲存格仍靠右）
+        # 參數管理表：欄位置左，表頭也靠左（Tk 預設表頭置中——必須明確覆寫）
+        app3 = self.make_app()
+        self.assertEqual(str(app3.tree_options.column("args", "anchor")), "w")
+        self.assertEqual(str(app3.tree_options.heading("args", "anchor")), "w")
+        self.assertEqual(str(app3.tree_options.heading("name", "anchor")), "w")
 
     def test_columns_autofit_to_widest_row(self):
         """欄寬 = max(表頭, 所有資料列) 的文字寬（顯示的最大那行為主），有下限防塌陷。"""
@@ -1372,7 +1723,9 @@ class GuiStage3Tests(unittest.TestCase):
         app = self.make_app(links="https://a.com/1")
         heads = [app.tree_formats.heading(c, "text")
                  for c in app.tree_formats["columns"]]
-        self.assertEqual(heads, self.gui.FMT_HEADERS)
+        # 數值欄拆「數字｜單位」兩欄（單位欄表頭留白）：與後備清單的展開版一致
+        exp_fmt = [h for h, _ in self.gui._numeric_columns(self.gui.FMT_HEADERS)]
+        self.assertEqual(heads, exp_fmt)
         # 載入成功 → 記住實際表頭（樣本需像真 -F 一樣靠 padding 對齊欄位）
         url = "https://a.com/1"
         W = (9, 6, 12, 5, 4, 8, 10, 9, 8, 14)
@@ -1388,66 +1741,68 @@ class GuiStage3Tests(unittest.TestCase):
                           "VCODEC", "ACODEC", "PROTO", "MORE INFO"])
         heads = [app.tree_formats.heading(c, "text")
                  for c in app.tree_formats["columns"]]
-        self.assertEqual(heads, app.cfg["fmt_headers"])
+        self.assertEqual(heads,
+                         [h for h, _ in self.gui._numeric_columns(app.cfg["fmt_headers"])])
         # 換新 app（模擬下次啟動）：預設欄位 = 紀錄的表頭
         app2 = self.make_app(engine="ytdlp", links="https://b.com/2")
         app2.cfg["fmt_headers"] = app.cfg["fmt_headers"]   # 模擬從 config 讀入
         app2._fmt_columns_for_engine()
         heads = [app2.tree_formats.heading(c, "text")
                  for c in app2.tree_formats["columns"]]
-        self.assertEqual(heads, app.cfg["fmt_headers"])
-        self.assertNotEqual(heads, self.gui.FMT_HEADERS)     # 不是後備清單
+        self.assertEqual(heads,
+                         [h for h, _ in self.gui._numeric_columns(app.cfg["fmt_headers"])])
+        self.assertNotEqual(heads, exp_fmt)                     # 不是後備清單
         # 切到 aria2c 再切回：仍是紀錄的表頭
         app2.rb_aria2c.invoke()
         app2.rb_ytdlp.invoke()
         heads = [app2.tree_formats.heading(c, "text")
                  for c in app2.tree_formats["columns"]]
-        self.assertEqual(heads, app.cfg["fmt_headers"])
+        self.assertEqual(heads,
+                         [h for h, _ in self.gui._numeric_columns(app.cfg["fmt_headers"])])
 
     def test_format_columns_follow_engine(self):
-        """欄位跟引擎走：aria2c → 檔案/大小（含欄寬）、yt-dlp → 九欄格式表。
+        """欄位跟引擎走：aria2c → #0 樹欄 Path + Length、yt-dlp → 格式表欄位。
         啟動、引擎切換、連結變更三條路都依引擎設定。"""
+        def heads_of(app):
+            return ([app.tree_formats.heading("#0", "text")] +
+                    [app.tree_formats.heading(c, "text")
+                     for c in app.tree_formats["columns"]])
+
         magnet_url = "magnet:?xt=urn:btih:" + "0" * 40
         app = self.make_app(engine="aria2c", links=magnet_url)
-        heads = [app.tree_formats.heading(c, "text")
-                 for c in app.tree_formats["columns"]]
-        self.assertEqual(heads, ["檔案", "大小"])          # 啟動即依引擎
-        exp_c0 = max(app._ui_font.measure("檔案") + self.gui.COL_PAD,
-                     self.gui.COL_MIN)              # 空表：欄寬 = 表頭寬（有下限）
-        self.assertEqual(app.tree_formats.column("c0", "width"), exp_c0)
-        # 塞資料模擬磁力清單，切回 yt-dlp → 清空、還原九欄（不自動載入）
-        app.tree_formats.insert("", "end", iid="0", values=["a.mkv", "1 KiB"])
+        self.assertEqual(heads_of(app), ["Path", "Length", ""])   # 啟動即依引擎
+        exp_path = max(app._ui_font.measure("Path") + self.gui.COL_PAD,
+                       self.gui.COL_MIN)             # 空表：#0 欄寬 = 表頭寬（有下限）
+        self.assertEqual(app.tree_formats.column("#0", "width"), exp_path)
+        # 塞資料模擬磁力清單，切回 yt-dlp → 清空、還原格式表欄位（不自動載入）
+        app.tree_formats.insert("", "end", iid="0", text="a.mkv",
+                                values=["1 KiB"])
         app.fmt_magnet = True
         app.fmt_items = [parsing.FormatItem("1", ["a.mkv", "1 KiB"], -1)]
         with mock.patch.object(app, "_load_formats_ytdlp") as lf:
             app.rb_ytdlp.invoke()
             lf.assert_not_called()
-        heads = [app.tree_formats.heading(c, "text")
-                 for c in app.tree_formats["columns"]]
-        self.assertEqual(heads, self.gui.FMT_HEADERS)
-        self.assertEqual(len(app.tree_formats.get_children()), 0)
+        self.assertEqual(heads_of(app)[1:],
+                         [h for h, _ in self.gui._numeric_columns(self.gui.FMT_HEADERS)])
+        self.assertEqual(len(app.tree_formats.get_children("")), 0)
         self.assertEqual(app.var_fmt_status.get(), "尚未載入")
         self.assertFalse(app.fmt_magnet)
-        # 再切到 aria2c：欄位變檔案/大小，但磁力連結在也不自動抓（手按才載）
+        # 再切到 aria2c：欄位變 Path/Length，但磁力連結在也不自動抓（手按才載）
         with mock.patch.object(app, "_load_magnet") as lm:
             app.rb_aria2c.invoke()
             lm.assert_not_called()
-        heads = [app.tree_formats.heading(c, "text")
-                 for c in app.tree_formats["columns"]]
-        self.assertEqual(heads, ["檔案", "大小"])
-        self.assertEqual(app.tree_formats.column("c0", "width"), exp_c0)   # 重設後同樣自動調整
-        # 連結變更 → 重置，欄位仍依引擎（此時 aria2c → 檔案/大小）
+        self.assertEqual(heads_of(app), ["Path", "Length", ""])
+        self.assertEqual(app.tree_formats.column("#0", "width"), exp_path)  # 重設後同樣自動調整
+        # 連結變更 → 重置，欄位仍依引擎（此時 aria2c → Path/Length）
         app.var_links.set("https://b.com/2")
-        heads = [app.tree_formats.heading(c, "text")
-                 for c in app.tree_formats["columns"]]
-        self.assertEqual(heads, ["檔案", "大小"])
-        # ytdlp 引擎下連結變更 → 九欄（同一條重置路徑反向驗）
+        self.assertEqual(heads_of(app), ["Path", "Length", ""])
+        # ytdlp 引擎下連結變更 → 格式表欄位（同一條重置路徑反向驗）
         app2 = self.make_app(engine="ytdlp", links="https://a.com/1")
-        app2._fmt_setup_columns(["檔案", "大小"], stretch_first=True)
+        app2._fmt_setup_columns(self.gui.MAGNET_HEADERS,
+                                aligns=self.gui.MAGNET_ALIGNS, tree_mode=True)
         app2.var_links.set("https://b.com/2")
-        heads = [app2.tree_formats.heading(c, "text")
-                 for c in app2.tree_formats["columns"]]
-        self.assertEqual(heads, self.gui.FMT_HEADERS)
+        self.assertEqual(heads_of(app2)[1:],
+                         [h for h, _ in self.gui._numeric_columns(self.gui.FMT_HEADERS)])
 
     def test_magnet_finish_populates_and_select_file(self):
         h = "5e" * 20
@@ -1466,8 +1821,8 @@ class GuiStage3Tests(unittest.TestCase):
         self.assertTrue(app.fmt_magnet)
         self.assertEqual(len(app.fmt_items), 1)         # 佔位檔隱藏
         self.assertEqual(app.fmt_items[0].code, "1")
-        rows = app.tree_formats.set(app.tree_formats.get_children()[0])
-        self.assertEqual(rows["c0"], "a.mkv")
+        iid = app.tree_formats.get_children("")[0]
+        self.assertEqual(app.tree_formats.item(iid, "text"), "a.mkv")
         self.assertIn("共 1 個檔案", app.var_fmt_status.get())
         self.assertEqual(parsing.ArgsText.get_select_file(app.var_args.get()), "")
         app._toggle_format(0)                            # 純開關 → 寫 --select-file
@@ -1484,7 +1839,7 @@ class GuiStage3Tests(unittest.TestCase):
             job_cls.assert_not_called()              # 沒啟動下載
         self.assertIn("位置未設定", app.var_status.get())
         self.assertIsNone(app.job)
-        # 開啟資料夾同樣提示
+        # 開啟位置同樣提示
         app.on_open_folder()
         self.assertIn("位置未設定", app.var_status.get())
         # 按了「預設」之後就能下載
