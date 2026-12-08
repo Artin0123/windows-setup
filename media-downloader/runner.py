@@ -22,7 +22,7 @@ STREAM_CAP = 4 * 1024 * 1024       # 無 \r/\n 時的強制切行上限（再大
 
 
 def find_tool(name):
-    """全域 PATH 同步秒檢（不跑 --version、不做重新偵測）；回 None = 未安裝。"""
+    """在 PATH 上找工具的完整路徑（同步、秒回）；None = 未安裝。"""
     return shutil.which(name)
 
 
@@ -59,13 +59,12 @@ def kill_tree(proc):
             pass
 
 
-def run_cmd(argv, timeout, env=None):
+def run_cmd(argv, timeout):
     """同步執行一個命令（供 yt-dlp -F 與 aria2c 取磁力 metadata 用），stdout/stderr 以
-    UTF-8 寬鬆解碼。回 (started, code, so, se, timed_out)；逾時砍掉整棵行程樹。"""
+    UTF-8 寬鬆解碼。回 (started, code, so, se, timed_out)；逾時砍掉整棵行程樹。
+    timeout 必營：同步命令沒有合理的預設久等，兩個呼叫端各自明訂。"""
     e = dict(os.environ)
     e["PYTHONIOENCODING"] = "utf-8"
-    if env:
-        e.update(env)
     try:
         p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              stdin=_DEVNULL, env=e, creationflags=CREATE_NO_WINDOW)
@@ -126,7 +125,7 @@ def apply_torrent_cache(urls, cache):
 class DownloadJob:
     """背景執行一個下載行程；stdout/stderr 合流後以二進位串流切成事件丟進 queue。
 
-    事件（GUI 端用 root.after(100, ...) 輪詢）：
+    事件（GUI 端以 root.after 定時輪詢；間隔由 GUI 決定）：
       ("line",   text)  \\n 結尾的完整行 → 進「下載日誌」分頁
       ("status", text)  \\r 分隔的進行中片段 → 底部單行進度狀態列
       ("done",   code)  行程結束（被 taskkill 收掉時 code 為其結束碼）"""

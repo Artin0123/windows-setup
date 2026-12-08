@@ -1,6 +1,6 @@
 """磁力連結判定、大小格式化與 .torrent（bencode）解析（純邏輯模組，不得匯入任何 UI 套件）。
 
-零第三方依賴；Tkinter 重寫計畫已砍掉 aria2c -S 後備，只走自寫 bencode 主路徑。
+零第三方依賴；.torrent 以自寫 bencode 解析。
 """
 import os
 import re

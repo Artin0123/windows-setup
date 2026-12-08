@@ -16,18 +16,13 @@ FONT_FAMILY = "Microsoft YaHei"
 
 
 def _dpi_scale():
-    """系統顯示縮放（100% = 1.0）。DPI 感知未開或取不到時以 100% 計。"""
-    try:
-        dpi = ctypes.windll.user32.GetDpiForSystem()
-    except Exception:
-        dpi = 96
-    if not dpi or dpi <= 0:
-        dpi = 96
-    return dpi / 96.0
+    """系統顯示縮放（100% = 1.0）。GetDpiForSystem 為 Win10 1607+ API，
+    與本程式支援的 Python 同一個地板，不另設舊系統後備。"""
+    return ctypes.windll.user32.GetDpiForSystem() / 96.0
 
 
 SCALE = _dpi_scale()                 # 間距 / 欄寬 / 視窗尺寸的等比係數
-FONT_SIZE = 11                        # 字型固定 11（與 C# 版同一標準；不隨縮放放大）
+FONT_SIZE = 11                        # 字型固定 11（不隨顯示縮放放大；間距 / 欄寬才等比放大）
 FONT = (FONT_FAMILY, FONT_SIZE)
 
 
@@ -63,7 +58,7 @@ ROW_PAD = px(6)                   # Treeview 行高餘裕（linespace 之上：�
 
 
 def apply(root):
-    """套用 clam 深色樣式與視窗外觀；回傳 ttk.Style。"""
+    """套用 clam 深色樣式與視窗外觀。"""
     style = ttk.Style(root)
     style.theme_use("clam")
     root.configure(bg=BG)
@@ -119,7 +114,6 @@ def apply(root):
         style.map(name, background=[("active", BTN_ACTIVE)])
 
     set_icon(root)
-    return style
 
 
 def dark_entry(parent, **kw):
@@ -174,7 +168,7 @@ def attach_scroll(widget, scrollbar, horizontal=False):
     """把 widget 的捲動回呼接上捲軸，並在內容沒超過可視範圍時自動隱藏捲軸
     （grid_remove：記住原 grid 設定，需要時再 grid 回來；捲軸欄收合後內容欄自動拓寬）。
     分頁未選取時 widget 尚未映射（高度 0，回報比例失真），一律先隱藏，
-    等分頁顯示、真實回報進來再重新判斷。回傳 cmd 供測試直接驅動。"""
+    等分頁顯示、真實回報進來再重新判斷。"""
     def cmd(first, last):
         if scrollbar_visible(widget, first, last):
             scrollbar.grid()
@@ -186,7 +180,6 @@ def attach_scroll(widget, scrollbar, horizontal=False):
         widget.configure(xscrollcommand=cmd)
     else:
         widget.configure(yscrollcommand=cmd)
-    return cmd
 
 
 def set_icon(root):
