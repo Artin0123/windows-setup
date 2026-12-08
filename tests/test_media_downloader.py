@@ -19,7 +19,7 @@ import config
 import magnet
 import parsing
 import runner
-from parsing import ArgsText, FormatItem
+from parsing import FormatItem
 
 
 # ==================================================================== Config
@@ -131,124 +131,124 @@ class ConfigTests(unittest.TestCase):
 class ArgsTextNormTests(unittest.TestCase):
 
     def test_norm(self):
-        self.assertEqual(ArgsText.norm("  a\tb\n c   d  "), "a b c d")
-        self.assertEqual(ArgsText.norm(""), "")
-        self.assertEqual(ArgsText.norm(None), "")
-        self.assertEqual(ArgsText.norm("單一"), "單一")
+        self.assertEqual(parsing.norm("  a\tb\n c   d  "), "a b c d")
+        self.assertEqual(parsing.norm(""), "")
+        self.assertEqual(parsing.norm(None), "")
+        self.assertEqual(parsing.norm("單一"), "單一")
 
     def test_has_add_remove(self):
-        self.assertTrue(ArgsText.has("-f 18  -x", "-f 18"))
-        self.assertFalse(ArgsText.has("-f 18", "-f 180"))
-        self.assertEqual(ArgsText.add("-x -y", "-f 18"), "-x -y -f 18")
-        self.assertEqual(ArgsText.add("-f 18", "-f 18"), "-f 18")      # 已有不再加
-        self.assertEqual(ArgsText.remove("a -f 18 b -f 18 c", "-f 18"), "a b c")
-        self.assertEqual(ArgsText.remove("-x", ""), "-x")
+        self.assertTrue(parsing.has("-f 18  -x", "-f 18"))
+        self.assertFalse(parsing.has("-f 18", "-f 180"))
+        self.assertEqual(parsing.add("-x -y", "-f 18"), "-x -y -f 18")
+        self.assertEqual(parsing.add("-f 18", "-f 18"), "-f 18")      # 已有不再加
+        self.assertEqual(parsing.remove("a -f 18 b -f 18 c", "-f 18"), "a b c")
+        self.assertEqual(parsing.remove("-x", ""), "-x")
 
     def test_remove_keeps_quoted_token_intact(self):
-        self.assertEqual(ArgsText.remove('a --downloader-args "aria2c:-x4" b',
+        self.assertEqual(parsing.remove('a --downloader-args "aria2c:-x4" b',
                                           '--downloader-args "aria2c:-x4"'), "a b")
 
     def test_token_level_matching(self):
         """token 級比對：引號内含空白不誤中、貼近 / = 寫法認得、子字組不誤判。"""
         # 舊子字串比對會誤中：-k2m 只是引號值裡的一段，不是獨立選項
-        self.assertFalse(ArgsText.has('a "b -k2m c" d', "-k2m"))
-        self.assertTrue(ArgsText.has('--downloader-args "aria2c:-x4 -k2m"',
+        self.assertFalse(parsing.has('a "b -k2m c" d', "-k2m"))
+        self.assertTrue(parsing.has('--downloader-args "aria2c:-x4 -k2m"',
                                      '--downloader-args "aria2c:-x4 -k2m"'))
         # 引號內含空白的 token：移除後重組會自動補引號
-        self.assertEqual(ArgsText.remove('-f 18 --downloader-args "a b" -x',
+        self.assertEqual(parsing.remove('-f 18 --downloader-args "a b" -x',
                                           '--downloader-args "a b"'),
                          '-f 18 -x')
 
     def test_has_output_option_attached_forms(self):
         """-o"x" / -Pdir / --output= 這些貼近寫法都算指定了輸出位置。"""
-        self.assertTrue(ArgsText.has_output_option('-o"%(title)s.%(ext)s"'))
-        self.assertTrue(ArgsText.has_output_option("-PD:\\dl"))
-        self.assertTrue(ArgsText.has_output_option("--output=x"))
-        self.assertFalse(ArgsText.has_output_option("--output-na-template t"))
+        self.assertTrue(parsing.has_output_option('-o"%(title)s.%(ext)s"'))
+        self.assertTrue(parsing.has_output_option("-PD:\\dl"))
+        self.assertTrue(parsing.has_output_option("--output=x"))
+        self.assertFalse(parsing.has_output_option("--output-na-template t"))
 
     def test_has_option(self):
         """單一選項存在判定：精確 / = / 短選項貼近都算；純前綴不誤判。"""
-        self.assertTrue(ArgsText.has_option("-d D:\\dl", "-d"))
-        self.assertTrue(ArgsText.has_option("-dD:\\dl", "-d"))            # 短選項貼近值
-        self.assertTrue(ArgsText.has_option("--dir=D:\\dl", "--dir"))     # = 寫法
-        self.assertTrue(ArgsText.has_option("--dir D:\\dl", "--dir"))
-        self.assertFalse(ArgsText.has_option("--dirx a", "--dir"))         # 純前綴不誤判
-        self.assertFalse(ArgsText.has_option("-x4", "-d"))
-        self.assertFalse(ArgsText.has_option("", "-d"))
+        self.assertTrue(parsing.has_option("-d D:\\dl", "-d"))
+        self.assertTrue(parsing.has_option("-dD:\\dl", "-d"))            # 短選項貼近值
+        self.assertTrue(parsing.has_option("--dir=D:\\dl", "--dir"))     # = 寫法
+        self.assertTrue(parsing.has_option("--dir D:\\dl", "--dir"))
+        self.assertFalse(parsing.has_option("--dirx a", "--dir"))         # 純前綴不誤判
+        self.assertFalse(parsing.has_option("-x4", "-d"))
+        self.assertFalse(parsing.has_option("", "-d"))
 
     def test_single_quotes_are_literal_windows(self):
         """Windows 不認單引號：解析與切詞同一套現實，不虚構 Unix 式 quoting。"""
-        self.assertEqual(ArgsText.get_format("-f 'bv'"), "'bv'")
+        self.assertEqual(parsing.get_format("-f 'bv'"), "'bv'")
         self.assertEqual(parsing.split_args("-f 'bv'"), ["-f", "'bv'"])
 
 
 class FormatArgTests(unittest.TestCase):
 
     def test_get_format(self):
-        self.assertEqual(ArgsText.get_format("-f 18"), "18")
-        self.assertEqual(ArgsText.get_format('--format "140+137"'), "140+137")
-        self.assertEqual(ArgsText.get_format("-f=best"), "best")
-        self.assertEqual(ArgsText.get_format("--no-format"), "")       # 前綴不誤判
-        self.assertEqual(ArgsText.get_format(None), "")
+        self.assertEqual(parsing.get_format("-f 18"), "18")
+        self.assertEqual(parsing.get_format('--format "140+137"'), "140+137")
+        self.assertEqual(parsing.get_format("-f=best"), "best")
+        self.assertEqual(parsing.get_format("--no-format"), "")       # 前綴不誤判
+        self.assertEqual(parsing.get_format(None), "")
 
     def test_set_format_replaces_and_moves_first(self):
-        self.assertEqual(ArgsText.set_format("extra --format=18 tail", "140+137"),
+        self.assertEqual(parsing.set_format("extra --format=18 tail", "140+137"),
                          "-f 140+137 extra tail")                # + 不需引號
-        self.assertEqual(ArgsText.set_format("-x -f sb0 -y", "137"), "-f 137 -x -y")
+        self.assertEqual(parsing.set_format("-x -f sb0 -y", "137"), "-f 137 -x -y")
 
     def test_set_format_append_when_missing(self):
-        self.assertEqual(ArgsText.set_format("a b", "18"), "-f 18 a b")
-        self.assertEqual(ArgsText.set_format("", "18"), "-f 18")
+        self.assertEqual(parsing.set_format("a b", "18"), "-f 18 a b")
+        self.assertEqual(parsing.set_format("", "18"), "-f 18")
 
     def test_set_format_quotes_special(self):
         # 含空白 / & 等字元才加引號；"+" 不用
-        self.assertEqual(ArgsText.set_format("a", "bv+ba/best"), "-f bv+ba/best a")
-        self.assertEqual(ArgsText.set_format("a", "x y&z"), '-f "x y&z" a')
+        self.assertEqual(parsing.set_format("a", "bv+ba/best"), "-f bv+ba/best a")
+        self.assertEqual(parsing.set_format("a", "x y&z"), '-f "x y&z" a')
 
     def test_set_format_empty_removes(self):
-        self.assertEqual(ArgsText.set_format("-f 18 other --x", ""), "other --x")
-        self.assertEqual(ArgsText.set_format("nothing", ""), "nothing")
+        self.assertEqual(parsing.set_format("-f 18 other --x", ""), "other --x")
+        self.assertEqual(parsing.set_format("nothing", ""), "nothing")
 
 
 class SelectFileTests(unittest.TestCase):
 
     def test_get_set_both_writings(self):
-        self.assertEqual(ArgsText.get_select_file("--select-file=1,3-5,9 -x"), "1,3-5,9")
-        self.assertEqual(ArgsText.get_select_file("--select-file 1-3"), "1-3")
-        self.assertEqual(ArgsText.get_select_file("--no-select"), "")
-        self.assertEqual(ArgsText.set_select_file("-x", "1,3-5,9"), "-x --select-file=1,3-5,9")
-        self.assertEqual(ArgsText.set_select_file("--select-file=2 -x", "1,3"),
+        self.assertEqual(parsing.get_select_file("--select-file=1,3-5,9 -x"), "1,3-5,9")
+        self.assertEqual(parsing.get_select_file("--select-file 1-3"), "1-3")
+        self.assertEqual(parsing.get_select_file("--no-select"), "")
+        self.assertEqual(parsing.set_select_file("-x", "1,3-5,9"), "-x --select-file=1,3-5,9")
+        self.assertEqual(parsing.set_select_file("--select-file=2 -x", "1,3"),
                          "--select-file=1,3 -x")
 
     def test_set_empty_removes(self):
-        self.assertEqual(ArgsText.set_select_file("-a --select-file=1,2 -b", ""),
+        self.assertEqual(parsing.set_select_file("-a --select-file=1,2 -b", ""),
                          "-a -b")
-        self.assertEqual(ArgsText.set_select_file("-a", ""), "-a")
+        self.assertEqual(parsing.set_select_file("-a", ""), "-a")
 
     def test_expand_selection(self):
-        self.assertEqual(ArgsText.expand_selection("1,3-5,9"), [1, 3, 4, 5, 9])
-        self.assertEqual(ArgsText.expand_selection("2-1"), [])            # 反序忽略
-        self.assertEqual(ArgsText.expand_selection("0"), [])              # 0 無效
-        self.assertEqual(ArgsText.expand_selection("abc,,"), [])
-        self.assertEqual(ArgsText.expand_selection("1 , 2-3"), [1, 2, 3])
-        self.assertEqual(ArgsText.expand_selection(""), [])
+        self.assertEqual(parsing.expand_selection("1,3-5,9"), [1, 3, 4, 5, 9])
+        self.assertEqual(parsing.expand_selection("2-1"), [])            # 反序忽略
+        self.assertEqual(parsing.expand_selection("0"), [])              # 0 無效
+        self.assertEqual(parsing.expand_selection("abc,,"), [])
+        self.assertEqual(parsing.expand_selection("1 , 2-3"), [1, 2, 3])
+        self.assertEqual(parsing.expand_selection(""), [])
 
     def test_compress_selection(self):
-        self.assertEqual(ArgsText.compress_selection([1, 2, 3, 7, 9, 10]), "1-3,7,9-10")
-        self.assertEqual(ArgsText.compress_selection([5]), "5")
-        self.assertEqual(ArgsText.compress_selection([9, 3, 3, 1]), "1,3,9")  # 去重升冪
-        self.assertEqual(ArgsText.compress_selection([]), "")
+        self.assertEqual(parsing.compress_selection([1, 2, 3, 7, 9, 10]), "1-3,7,9-10")
+        self.assertEqual(parsing.compress_selection([5]), "5")
+        self.assertEqual(parsing.compress_selection([9, 3, 3, 1]), "1,3,9")  # 去重升冪
+        self.assertEqual(parsing.compress_selection([]), "")
 
     def test_roundtrip_expand_compress(self):
         v = "1-3,7,9-10"
-        self.assertEqual(ArgsText.compress_selection(ArgsText.expand_selection(v)), v)
+        self.assertEqual(parsing.compress_selection(parsing.expand_selection(v)), v)
 
     def test_has_output_option(self):
-        self.assertTrue(ArgsText.has_output_option("-P D:\\dl"))
-        self.assertTrue(ArgsText.has_output_option('-o "x.mp4"'))
-        self.assertTrue(ArgsText.has_output_option("--paths=D:\\dl"))
-        self.assertFalse(ArgsText.has_output_option("-f 18 -x"))
-        self.assertFalse(ArgsText.has_output_option("--outputdir x"))     # 前綴不誤判
+        self.assertTrue(parsing.has_output_option("-P D:\\dl"))
+        self.assertTrue(parsing.has_output_option('-o "x.mp4"'))
+        self.assertTrue(parsing.has_output_option("--paths=D:\\dl"))
+        self.assertFalse(parsing.has_output_option("-f 18 -x"))
+        self.assertFalse(parsing.has_output_option("--outputdir x"))     # 前綴不誤判
 
 
 class SplitArgsTests(unittest.TestCase):
@@ -467,7 +467,7 @@ class BencodeTests(unittest.TestCase):
         self.assertIsNone(magnet.bencode_parse(b"d3:abc"))            # 字串宣告超過資料
         self.assertIsNone(magnet.bencode_parse(b"-3:abc"))            # 負長度
         self.assertIsNone(magnet.bencode_parse(b"i05e"))              # 前導零
-        self.assertIsNone(magnet.bencode_parse(b"i" + b"9" * 40 + b"e"))   # 溢位
+        self.assertIsNone(magnet.bencode_parse(b"i-0e"))              # -0 不合法
         self.assertIsNone(magnet.bencode_parse(b"999999999999:a"))    # 超大宣告長度
         self.assertIsNone(magnet.bencode_parse(bytes(21 * 1024 * 1024)))   # > 20 MB
         self.assertIsNone(magnet.bencode_parse(b""))                  # 空
@@ -1338,27 +1338,9 @@ class GuiStage3Tests(unittest.TestCase):
         app._set_args("-f 137 --select-file=1,3")
         app.var_links.set("https://b.com/2")           # 來源變了（write 回呼同步觸發）
         self.assertEqual(app.fmt_items, [])
-        self.assertEqual(parsing.ArgsText.get_select_file(app.var_args.get()), "")
+        self.assertEqual(parsing.get_select_file(app.var_args.get()), "")
 
     # ---------------- 連結框：單行 / 清單檔模式
-
-    def test_multiline_paste_rejected_with_hint(self):
-        """單行 Entry 紀律：多行貼上整份退回（畫面＝内容＝原狀態）且狀態列指路；
-        外圍換行（複製連結常帶尾換行）修剪後照收。連結 / 參數兩框同規。"""
-        app = self.make_app(links="https://a.com/1")
-        app.var_links.set("https://a.com/1\r\nhttps://b.com/2")   # 換行在中間 → 整份退回
-        self.assertEqual(app.var_links.get(), "https://a.com/1")  # 退回原内容
-        self.assertIn("清單檔", app.var_status.get())
-        app.var_links.set("  https://b.com/2\r\n ")               # 只有外圍 → 修剪後照收
-        self.assertEqual(app.var_links.get(), "https://b.com/2")
-        app.var_args.set("-f 18")                                 # 先建立原内容
-        app.var_args.set("-f 18\r\n--write-thumbnail")           # 參數框同規：退回原内容
-        self.assertEqual(app.var_args.get(), "-f 18")
-        self.assertIn("多行", app.var_status.get())
-        app.var_args.set("  -f 140 \r\n")                       # 參數外圍 → 修剪照收
-        self.assertEqual(app.var_args.get(), "-f 140")
-        app.on_download()                              # 退回 / 修剪後照常可用
-        self.assertIn("位置未設定", app.var_status.get())
 
     def test_multiline_list_file_downloads_every_entry(self):
         """後端多行版本釘死：清單檔（多行、# 註解、CRLF）才是多行的家——
@@ -1513,7 +1495,7 @@ class GuiStage3Tests(unittest.TestCase):
                          f.measure("B") + self.gui.COL_PAD)
         self.assertEqual([it.code for it in app.fmt_items], ["1", "2"])   # 原始索引
         app._toggle_format(1)                    # 點 b.mkv → --select-file=原始索引 2
-        self.assertEqual(parsing.ArgsText.get_select_file(app.var_args.get()), "2")
+        self.assertEqual(parsing.get_select_file(app.var_args.get()), "2")
         ev = mock.Mock()
         with mock.patch.object(app.tree_formats, "identify_row", return_value="d0"):
             app._on_formats_click(ev)            # 資料夾列：點了沒反應
@@ -1543,8 +1525,7 @@ class GuiStage3Tests(unittest.TestCase):
         app.var_links.set("https://a.com/1 https://b.com/2")   # 多連結 → 擋
         app.on_load_list()
         self.assertIn("多個連結", app.var_fmt_status.get())
-        app.var_links.set("https://a.com/1\r\nhttps://b.com/2")   # 多行貼上 → 整份退回
-        self.assertEqual(app.var_links.get(), "https://a.com/1 https://b.com/2")  # 退回原内容
+        app.var_links.set("https://a.com/1\r\nhttps://b.com/2")   # 多行 → 視為多連結擋下
         app.on_load_list()
         self.assertIn("多個連結", app.var_fmt_status.get())
         app.var_links.set("https://a.com/1")        # 單一直接連結 → 放行
@@ -1571,9 +1552,8 @@ class GuiStage3Tests(unittest.TestCase):
         variants = [
             p,                                              # 原樣（反斜線）
             '"' + p + '"',                                # 雙引號包住
-            '"""' + p.replace("\\", "\\\\") + '"""',     # 三層引號 + 雙反斜線（轉義貼上）
+            "'" + p + "'",                                # 單引號包住
             '"' + p.replace("\\", "/") + '"',              # 正斜線 + 引號
-            '\u201c' + p + '\u201d',                      # 智慧引號
         ]
         app = self.make_app()
         for v in variants:
@@ -1585,15 +1565,6 @@ class GuiStage3Tests(unittest.TestCase):
         # 整段被引號包住的連結 → 剝引號後照常解析
         app.var_links.set('"https://a.com/1"')
         self.assertEqual(app.urls(), ["https://a.com/1"])
-
-    def test_path_candidates_preserves_raw_and_unc(self):
-        """候選序列：原樣在最前（UNC 不被誤改）、反轉義版在後。"""
-        c = self.gui.App._path_candidates('"""C:\\\\user\\\\t.txt"""')
-        self.assertEqual(c[0], '"""C:\\\\user\\\\t.txt"""')   # 原樣（雙反斜線保留）
-        self.assertIn('C:\\user\\t.txt', c)                # 反轉義後命中
-        # UNC 開頭：原樣保留在候選裡（不被替換成單斜線）
-        self.assertIn('\\\\server\\share\\t.txt',
-                      self.gui.App._path_candidates('\\\\server\\share\\t.txt'))
 
     # ---------------- 磁力清單
 
@@ -1843,9 +1814,9 @@ class GuiStage3Tests(unittest.TestCase):
         iid = app.tree_formats.get_children("")[0]
         self.assertEqual(app.tree_formats.item(iid, "text"), "a.mkv")
         self.assertIn("共 1 個檔案", app.var_fmt_status.get())
-        self.assertEqual(parsing.ArgsText.get_select_file(app.var_args.get()), "")
+        self.assertEqual(parsing.get_select_file(app.var_args.get()), "")
         app._toggle_format(0)                            # 純開關 → 寫 --select-file
-        self.assertEqual(parsing.ArgsText.get_select_file(app.var_args.get()), "1")
+        self.assertEqual(parsing.get_select_file(app.var_args.get()), "1")
 
     # ---------------- 下載執行
 

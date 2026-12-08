@@ -7,8 +7,8 @@ import re
 
 MAX_DEPTH = 64                       # bencode 巢狀深度上限
 MAX_BYTES = 20 * 1024 * 1024         # .torrent 上限 20 MB
-MAX_KEY_LEN = 512                    # 字典鍵長上限（防病態 torrent 塞爆記憶體）
-MAX_INT = 1 << 62                    # 整數上限（防溢位；檔案長度另限 2^54）
+MAX_KEY_LEN = 512                    # 字典鍵長上限
+_INT_RE = re.compile(rb"^(?:0|-?[1-9][0-9]*)$")
 
 # magnet:?xt=urn:btih: + 40 位十六進位或 32 位 base32 的 infohash
 # （xt 容許不在第一個參數；urn:btmh: 不算）
@@ -80,7 +80,7 @@ def _decode(d, pos, depth):
         e = d.find(b"e", pos + 1)
         if e < 0:
             return None, -1
-        n = _parse_long(d, pos + 1, e)
+        n = _parse_int(d[pos + 1:e])
         if n is None:
             return None, -1
         return n, e + 1
@@ -112,7 +112,7 @@ def _decode(d, pos, depth):
         colon = d.find(b":", pos)
         if colon < 0:
             return None, -1
-        ln = _parse_long(d, pos, colon)
+        ln = _parse_int(d[pos:colon])
         if ln is None or ln < 0 or ln > MAX_BYTES:
             return None, -1
         start = colon + 1
@@ -122,29 +122,9 @@ def _decode(d, pos, depth):
     return None, -1
 
 
-def _parse_long(d, frm, to):
-    """解析 [frm, to) 的 ASCII 整數；不合法或超上限回 None（前導零、負號防呆）。"""
-    if frm >= to:
-        return None
-    i = frm
-    neg = False
-    if d[i] == 0x2D:                          # '-'
-        neg = True
-        i += 1
-        if i >= to:
-            return None
-    if d[i] == 0x30 and to - i > 1:            # 前導零
-        return None
-    n = 0
-    while i < to:
-        c = d[i]
-        if c < 0x30 or c > 0x39:
-            return None
-        n = n * 10 + (c - 0x30)
-        if n > MAX_INT:
-            return None
-        i += 1
-    return -n if neg else n
+def _parse_int(raw):
+    """解析 ASCII 整數（禁前導零、禁 -0）；不合法回 None。"""
+    return int(raw) if _INT_RE.match(raw) else None
 
 
 # ------------------------------------------------------------------ .torrent 檔案清單
@@ -196,7 +176,7 @@ def torrent_info(data):
             if not isinstance(o, dict):
                 return None
             ln = o.get("length")
-            if not isinstance(ln, int) or ln < 0 or ln > (1 << 54):   # 上限防呆：避免加總溢出
+            if not isinstance(ln, int) or ln < 0:
                 return None
             path = o.get("path.utf-8")
             if not isinstance(path, list):
@@ -231,7 +211,7 @@ def torrent_info(data):
             ti.entries.append(e)
     else:
         ln = info.get("length")
-        if not isinstance(ln, int) or ln < 0 or ln > (1 << 54):
+        if not isinstance(ln, int) or ln < 0:
             return None
         ti.entries.append(TorrentEntry(1, ti.name, ln, False))
         ti.total_length = ln
