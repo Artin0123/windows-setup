@@ -11,14 +11,18 @@ from urllib.parse import urlsplit
 
 import magnet
 
-# -f / --format（比對時需「行首或空白在前」；Python 不容許可變寬度 lookbehind，改用雙分支）
+# -f / --format（比對時需「行首或空白在前」；Python 不容許可變寬度 lookbehind，改用雙分支）。
+# 值只認雙引號：Windows 命令列不認單引號（split_args 也不處理）——
+# 正則若跟著認單引號，UI 的解析與實際切詞就會各說各話
 _FMT_RE = re.compile(
-    r"""(?:(?<=\A)|(?<=\s))(?:-f|--format)(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+)""")
+    r"""(?:(?<=\A)|(?<=\s))(?:-f|--format)(?:\s+|=)(?:"[^"]*"|\S+)""")
 # --select-file（aria2c 的檔案索引選取；磁力清單用，支援 = 與空白兩種寫法）
 _SEL_RE = re.compile(
-    r"""(?:(?<=\A)|(?<=\s))--select-file(?:\s+|=)(?:"[^"]*"|'[^']*'|\S+)""")
-# 會指定輸出位置的參數（有這些就不自動補 -P）
-_OUT_RE = re.compile(r"""(?:(?<=\A)|(?<=\s))(?:-P|--paths|-o|--output)(?:\s|=)""")
+    r"""(?:(?<=\A)|(?<=\s))--select-file(?:\s+|=)(?:"[^"]*"|\S+)""")
+# 會指定輸出位置的參數（有這些就不自動補 -P；token 級比對，支援 -o"x" / --paths=dir 等寫法）
+_OUT_TOKENS = ("-P", "--paths", "-o", "--output")
+# --select-file 單一區間的上限：1-100000 已展開十萬項，再大就是輸入炸裂，直接忽略
+MAX_SELECT_SPAN = 100000
 
 
 class ArgsText:
@@ -31,12 +35,25 @@ class ArgsText:
             return ""
         return " ".join(s.split())
 
+    # -------------------------------------------------- token 級套用比對
+
+    @staticmethod
+    def tokens(args):
+        """參數字串 → token 序列（split_args 切詞）。套用判定一律以 token 為準、
+        不做子字串比對：不會誤中引號內的內容，也不受貼近 / = 寫法影響。"""
+        return split_args(ArgsText.norm(args))
+
+    @staticmethod
+    def contains(hay, needle):
+        """needle 是否為 hay 的連續子序列（token 級；needle 空 → False）。"""
+        n = len(needle)
+        if not n or len(hay) < n:
+            return False
+        return any(hay[i:i + n] == needle for i in range(len(hay) - n + 1))
+
     @staticmethod
     def has(args, opt):
-        o = ArgsText.norm(opt)
-        if not o:
-            return False
-        return (" " + ArgsText.norm(args) + " ").find(" " + o + " ") >= 0
+        return ArgsText.contains(ArgsText.tokens(args), ArgsText.tokens(opt))
 
     @staticmethod
     def add(args, opt):
@@ -46,15 +63,21 @@ class ArgsText:
 
     @staticmethod
     def remove(args, opt):
-        o = " " + ArgsText.norm(opt) + " "
-        if o.strip() == "":
+        """移除 opt 的所有出現處（token 級）。重組時只對含空白 / 引號的 token
+        補引號（MSVCRT 規則）：不會誤砍引號內容、不會殘留半個選項。"""
+        want = ArgsText.tokens(opt)
+        if not want:
             return ArgsText.norm(args)
-        a = " " + ArgsText.norm(args) + " "
-        i = a.find(o)
-        while i >= 0:
-            a = a[:i] + " " + a[i + len(o):]
-            i = a.find(o)
-        return ArgsText.norm(a)
+        toks = ArgsText.tokens(args)
+        n = len(want)
+        out, i = [], 0
+        while i < len(toks):
+            if toks[i:i + n] == want:
+                i += n
+                continue
+            out.append(toks[i])
+            i += 1
+        return " ".join(_quote_tok(t) for t in out)
 
     # -------------------------------------------------- -f（yt-dlp 格式）
 
@@ -64,7 +87,7 @@ class ArgsText:
         if not m:
             return ""
         v = re.sub(r"^(?:-f|--format)(?:\s+|=)", "", m.group(0))
-        return v.strip('"\'').strip()
+        return v.strip('"').strip()
 
     @staticmethod
     def set_format(args, code):
@@ -96,7 +119,7 @@ class ArgsText:
         if not m:
             return ""
         v = re.sub(r"^--select-file(?:\s+|=)", "", m.group(0))
-        return v.strip('"\'').strip()
+        return v.strip('"').strip()
 
     @staticmethod
     def set_select_file(args, value):
@@ -124,7 +147,7 @@ class ArgsText:
                     b = int(p[dash + 1:])
                 except ValueError:
                     continue
-                if a >= 1 and b >= a and b - a <= 100000:
+                if a >= 1 and b >= a and b - a <= MAX_SELECT_SPAN:
                     res.extend(range(a, b + 1))
             else:
                 try:
@@ -153,8 +176,23 @@ class ArgsText:
         return ",".join(parts)
 
     @staticmethod
+    def has_option(args, name):
+        """args 是否含選項 name（token 級）：--name 精確 / --name=值 / 短選項貼近 -dx
+        都算；不驗證值。name 需含前導 -（短選項恰好兩碼）。"""
+        tok = name + "="
+        short = len(name) == 2
+        for t in ArgsText.tokens(args):
+            if t == name or t.startswith(tok):
+                return True
+            if short and t.startswith(name):
+                return True
+        return False
+
+    @staticmethod
     def has_output_option(args):
-        return _OUT_RE.search(args or "") is not None
+        """參數列是否已指定輸出位置（token 級）：-Pdir / -o\"x\" / --paths=dir 都算；
+        --output-na-template 之類的純前綴不誤判。"""
+        return any(ArgsText.has_option(args, n) for n in _OUT_TOKENS)
 
 
 def split_args(s):
@@ -213,9 +251,29 @@ def sanitize_url(u):
     return (u or "").replace('"', "%22")
 
 
+def _quote_tok(t):
+    """token → 命令列片段（remove 重組用，與 split_args 互為逆操作）：
+    含空白或引號才包引號；引號前的反斜線加倍、結尾反斜線加倍（MSVCRT 規則）。"""
+    if t == "":
+        return '""'
+    if not re.search(r'[\s"]', t):
+        return t
+    t = re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', t)
+    t = re.sub(r'(\\+)$', lambda m: m.group(1) * 2, t)
+    return '"%s"' % t
+
+
+def _is_http_url(u):
+    try:
+        p = urlsplit(u)
+    except ValueError:
+        return False
+    return p.scheme in ("http", "https") and bool(p.netloc)
+
+
 def parse_urls(text):
     """連結清單：一行一個（或以空白分隔）、# 開頭為註解、只留 http(s) 與 magnet、
-    去重（不分大小寫）、雙引號消毒。"""
+    去重（不分大小寫）、雙引號消毒。magnet 與 http 走同一套去重規則。"""
     out = []
     seen = set()
     if text and text[0] == "\ufeff":
@@ -224,17 +282,7 @@ def parse_urls(text):
         u = sanitize_url(raw)
         if not u or u.startswith("#"):
             continue
-        if magnet.is_magnet(u):
-            key = u.lower()
-            if key not in seen:
-                seen.add(key)
-                out.append(u)
-            continue
-        try:
-            p = urlsplit(u)
-        except ValueError:
-            continue
-        if p.scheme not in ("http", "https") or not p.netloc:
+        if not (magnet.is_magnet(u) or _is_http_url(u)):
             continue
         key = u.lower()
         if key not in seen:

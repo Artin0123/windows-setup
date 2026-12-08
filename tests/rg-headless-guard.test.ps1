@@ -1,5 +1,5 @@
 ﻿# rg-headless-guard.test.ps1 - 驗證 $PROFILE 中無頭模式 rg 防呆函式的正確性與邊界情境
-# 用法：pwsh -NoProfile -File C:\Users\artin\Sync\coding\windows-setup\test\rg-headless-guard.test.ps1
+# 用法：pwsh -NoProfile -File C:\Users\artin\Sync\coding\windows-setup\tests\rg-headless-guard.test.ps1
 
 $ErrorActionPreference = 'Stop'
 

@@ -1,7 +1,6 @@
 """入口：DPI 感知必須在 tk.Tk() 之前（高 DPI 下文字不糊），
 之後建 root、套深色主題、開主視窗。"""
 import ctypes
-import sys
 
 
 def _dpi_awareness():

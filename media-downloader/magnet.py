@@ -7,6 +7,7 @@ import re
 
 MAX_DEPTH = 64                       # bencode 巢狀深度上限
 MAX_BYTES = 20 * 1024 * 1024         # .torrent 上限 20 MB
+MAX_KEY_LEN = 512                    # 字典鍵長上限（防病態 torrent 塞爆記憶體）
 MAX_INT = 1 << 62                    # 整數上限（防溢位；檔案長度另限 2^54）
 
 # magnet:?xt=urn:btih: + 40 位十六進位或 32 位 base32 的 infohash
@@ -95,7 +96,7 @@ def _decode(d, pos, depth):
                 break
             if is_dict:
                 k, pos = _decode(d, pos, depth + 1)
-                if pos < 0 or not isinstance(k, bytes) or len(k) > 512:
+                if pos < 0 or not isinstance(k, bytes) or len(k) > MAX_KEY_LEN:
                     return None, -1
                 v, pos = _decode(d, pos, depth + 1)
                 if pos < 0:

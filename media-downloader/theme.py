@@ -52,12 +52,14 @@ TREE_ALT = "#2c2c2c"
 HEAD_BG = "#333333"
 OK = "#3fb950"        # 下載完成（綠）
 ERR = "#f14c4d"       # 下載失敗（紅）
+OPT_ON = "#264f78"    # 參數管理：已套用選項的高亮底色
 
 ICO = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                    "media-downloader.ico")
 
 TAB_PAD = (px(14), px(5))          # 分頁標籤內距（所有狀態一致）
 BTN_PAD = (px(10), px(3))          # 按鈕內距
+ROW_PAD = px(6)                   # Treeview 行高餘裕（linespace 之上：防高 DPI 中文切邊，實測校準）
 
 
 def apply(root):
@@ -97,15 +99,17 @@ def apply(root):
 
     # Treeview 行高依字體 linespace 動態計算（防高 DPI 下中文被切邊）
     f = tkfont.Font(root=root, family=FONT_FAMILY, size=FONT_SIZE)
-    rowheight = f.metrics("linespace") + px(6)
+    rowheight = f.metrics("linespace") + ROW_PAD
     style.configure("Treeview", background=TREE_ROW, foreground=TEXT,
                     fieldbackground=TREE_ROW, rowheight=rowheight,
                     borderwidth=0, relief="flat")
     style.map("Treeview",
               background=[("selected", ACCENT)],
               foreground=[("selected", SEL_FG)])
+    # 表頭水平 padding = 2：Tk 畫儲存格文字時有 2px 固定内縮，表頭要跟它
+    # 同基準線（實測同一字串下表頭 padding 0 → 内容右移 2px；6 → 左移 4px）
     style.configure("Treeview.Heading", background=HEAD_BG, foreground=TEXT,
-                    relief="flat", padding=(px(6), px(3)), font=FONT)   # clam 內建 TkHeadingFont 較小，必須明確覆寫
+                    relief="flat", padding=(px(2), px(3)), font=FONT)   # clam 內建 TkHeadingFont 較小，必須明確覆寫
     style.map("Treeview.Heading", background=[("active", BTN_ACTIVE)])
 
     for orient in ("Vertical", "Horizontal"):
@@ -154,28 +158,35 @@ def dark_text(parent, **kw):
     return tk.Text(parent, **kw)
 
 
+def scrollbar_visible(widget, first, last):
+    """捲軸顯示決策（純邏輯，供測試直接驗證）：
+    內容未映射（分頁未選取，比例失真）或沒超過可視範圍 → 隱藏。"""
+    try:
+        f, l = float(first), float(last)
+    except (TypeError, ValueError):
+        f, l = 0.0, 1.0
+    if not widget.winfo_ismapped():
+        return False
+    return not (f <= 0.0 and l >= 1.0)
+
+
 def attach_scroll(widget, scrollbar, horizontal=False):
     """把 widget 的捲動回呼接上捲軸，並在內容沒超過可視範圍時自動隱藏捲軸
     （grid_remove：記住原 grid 設定，需要時再 grid 回來；捲軸欄收合後內容欄自動拓寬）。
     分頁未選取時 widget 尚未映射（高度 0，回報比例失真），一律先隱藏，
-    等分頁顯示、真實回報進來再重新判斷。"""
+    等分頁顯示、真實回報進來再重新判斷。回傳 cmd 供測試直接驅動。"""
     def cmd(first, last):
-        try:
-            f, l = float(first), float(last)
-        except (TypeError, ValueError):
-            f, l = 0.0, 1.0
-        if not widget.winfo_ismapped():
-            scrollbar.grid_remove()      # 內容未映射（分頁未選取）→ 先隱藏，等真實回報
-        elif f <= 0.0 and l >= 1.0:
-            scrollbar.grid_remove()
-        else:
+        if scrollbar_visible(widget, first, last):
             scrollbar.grid()
+        else:
+            scrollbar.grid_remove()
         scrollbar.set(first, last)
 
     if horizontal:
         widget.configure(xscrollcommand=cmd)
     else:
         widget.configure(yscrollcommand=cmd)
+    return cmd
 
 
 def set_icon(root):
