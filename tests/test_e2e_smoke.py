@@ -216,8 +216,8 @@ class E2ESmokeTests(unittest.TestCase):
         self.app._toggle_format(0)
         self.app._toggle_format(1)
         self.app._toggle_format(2)
-        self.assertEqual(parsing.ArgsText.get_select_file(self.app.var_args.get()),
-                         parsing.ArgsText.compress_selection(picked))
+        self.assertEqual(parsing.get_select_file(self.app.var_args.get()),
+                         parsing.compress_selection(picked))
 
     # ------------------------------------------------------------ yt-dlp（需外網）
 
@@ -248,7 +248,7 @@ class E2ESmokeTests(unittest.TestCase):
         self.assertTrue(vids and auds, "沒有純影/純音格式")
         self.app._toggle_format(vids[0])
         self.app._toggle_format(auds[0])
-        f = parsing.ArgsText.get_format(self.app.var_args.get())
+        f = parsing.get_format(self.app.var_args.get())
         self.assertTrue(f.startswith(self.app.fmt_items[vids[0]].code) and "+" in f,
                         "疊選未寫入 -f：%r" % f)
         self.assertIn("extra", self.app.var_args.get())     # 其他參數保留

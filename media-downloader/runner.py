@@ -3,7 +3,7 @@
 DownloadJob 只管行程與 queue 事件，不曉得 Tk 存在；GUI 以 root.after 輪詢 queue 取事件。
 依賴方向：runner → config / parsing / magnet（引擎字串一律用 config.ENGINE_*，不重複字面值）。
 砍行程統一走 kill_tree（taskkill /T /F 收整棵樹）：逾時與取消同一套語義，不留孤兒。
-選項存在判定一律 parsing.ArgsText.has_token_option（同一套規則，不各自手寫 any）。
+選項存在判定一律 parsing.has_token_option（同一套規則，不各自手寫 any）。
 """
 import codecs
 import os
@@ -44,7 +44,7 @@ def ensure_encoding(argv):
     PyInstaller 打包的 yt-dlp 無視 PYTHONIOENCODING，會以 ANSI 代碼頁（如 GBK）
     輸出 → 中文日誌亂碼。--encoding 只影響主控台輸出、不影響落地檔名；
     使用者已指定者不加（尊重其設定）。"""
-    if parsing.ArgsText.has_token_option(argv, "--encoding"):
+    if parsing.has_token_option(argv, "--encoding"):
         return argv
     return argv + ["--encoding", "utf-8"]
 
@@ -99,17 +99,17 @@ def build_cmd(engine, exe, args, out_dir, batch_file):
     batch_file 不可為空（空連結清單不該走到這裡）。"""
     if not batch_file:
         raise ValueError("batch_file 不可為空")
-    argv = [exe] + parsing.split_args(parsing.ArgsText.norm(args))
+    argv = [exe] + parsing.split_args(parsing.norm(args))
     if engine == config.ENGINE_YTDLP:
         argv = ensure_encoding(argv)
-        if not parsing.ArgsText.has_output_option(args):
+        if not parsing.has_output_option(args):
             argv += ["-P", out_dir]
         argv += ["--batch-file", batch_file]
     elif engine == config.ENGINE_ARIA2:
-        if not parsing.ArgsText.has_token_option(argv, "--summary-interval"):
+        if not parsing.has_token_option(argv, "--summary-interval"):
             argv += ["--summary-interval=1"]
-        if not (parsing.ArgsText.has_option(args, "-d")
-                or parsing.ArgsText.has_option(args, "--dir")):
+        if not (parsing.has_token_option(argv, "-d")
+                or parsing.has_token_option(argv, "--dir")):
             argv += ["-d", out_dir]     # 使用者自帶 -d/--dir 就不覆蓋（aria2c 重複 -d 是後者勝）
         argv += ["-i", batch_file]
     else:

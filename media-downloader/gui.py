@@ -7,16 +7,16 @@
 測試可經 tools / cfg 參數注入假環境（cfg 注入時不落盤）。
 """
 import atexit
-import ctypes
 import os
 import queue
 import re
 import shutil
-from collections import deque
 import tempfile
 import threading
+import time
 import tkinter as tk
 import tkinter.font as tkfont
+from collections import deque
 from tkinter import ttk
 
 import config
@@ -48,19 +48,18 @@ _FFMPEG_OPTS = ("-x", "--extract-audio", "--merge-output-format",
                 "--recode-video", "--embed-thumbnail")
 RADIO_GAP = theme.px(20)   # 引擎切換鈕之間的區隔（參數列尾，刻意比 GAP 寬）
 
-_TEMP_PREFIX = "media-downloader-"   # 磁力 .torrent 暫存夾名（後接 pid）
-_TEMP_SWEPT = False                  # 啟動掃描只做一次（每行程）
-_KERNEL32 = None                     # 惰性載入（OpenProcess 查 pid 存活用）
+_TEMP_PREFIX = "media-downloader-"   # 磁力 .torrent / batch 暫存夾名（後接 pid）
+_TEMP_SWEPT = False
+_TEMP_TTL = 86400                    # 超過 1 天的舊暫存夾視為當機殘留
 
 
 def _sweep_stale_temp():
-    """啟動時清掉 %TEMP% 裡「已死 pid」的 media-downloader-<pid> 暫存夾
-    （當機 / 被工作管理員收掉的殘留——on_close 與 atexit 都救不到那條路）。"""
+    """啟動時清掉 %TEMP% 裡超過 1 天的 media-downloader-* 殘留暫存夾。"""
     global _TEMP_SWEPT
     if _TEMP_SWEPT:
         return
     _TEMP_SWEPT = True
-    tmp = tempfile.gettempdir()
+    tmp, cutoff = tempfile.gettempdir(), time.time() - _TEMP_TTL
     try:
         names = os.listdir(tmp)
     except OSError:
@@ -68,33 +67,16 @@ def _sweep_stale_temp():
     for name in names:
         if not name.startswith(_TEMP_PREFIX):
             continue
-        tail = name[len(_TEMP_PREFIX):]
-        if tail.startswith("batch-"):
-            # 舊版寫在 %TEMP% 根目錄的 batch 暫存檔（當機殘留；現已寫進 pid 目錄）
-            try:
-                os.remove(os.path.join(tmp, name))
-            except OSError:
-                pass
-            continue
-        if not tail.isdigit() or int(tail) == os.getpid() or _pid_alive(int(tail)):
-            continue                     # 自己 / 別的活著實例：不動
-        shutil.rmtree(os.path.join(tmp, name), ignore_errors=True)
-
-
-def _pid_alive(pid):
-    """Windows 行程是否活著（另一個實例的快取別誤刪）：OpenProcess 查得到
-    或被拒絕存取 → 當活著；查無此 pid → 已死可清。判斷不了 → 保守當活著。"""
-    global _KERNEL32
-    if _KERNEL32 is None:
-        _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    try:
-        h = _KERNEL32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
-    except Exception:
-        return True
-    if not h:
-        return ctypes.get_last_error() == 5           # ACCESS_DENIED → 別人的活行程
-    _KERNEL32.CloseHandle(h)
-    return True
+        p = os.path.join(tmp, name)
+        try:
+            if os.path.getmtime(p) > cutoff:
+                continue
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                os.remove(p)
+        except OSError:
+            pass
 
 
 def _torrent_tree_rows(entries):
@@ -221,13 +203,7 @@ class App:
                                           # 按「復原」救回；再刪即換成最新的
         self._dl_confirm = None          # 下載確認中：待確認的情境（再按一次下載才繼續；
                                         #   連結 / 參數一變就作廢重算）
-        self._links_clean = ""           # 連結框最後一次合法單行内容（多行貼上退回用）
-        self._args_clean = ""            # 參數列同上
-        self._urls_memo = (None, [], "")  # urls() 備忘：(鍵, 連結, 讀檔錯誤)——唯一事實；
-                                          #   錯誤由 _urls_err 屬性讀出，不另存一份
-        # 磁力 .torrent 暫存：%TEMP%\media-downloader-<pid>\。三層清理：
-        #   on_close（關窗立即清）→ atexit（非 on_close 的結束路徑，如直接 destroy）
-        #   → 啟動時 _sweep_stale_temp（當機 / 被砍的殘留；前兩層救不到那條路）
+        self._urls_err = ""              # 最近一次 urls() 讀清單檔的錯誤訊息
         _sweep_stale_temp()
         self._temp_root = os.path.join(tempfile.gettempdir(),
                                        "media-downloader-%d" % os.getpid())
@@ -532,12 +508,12 @@ class App:
         a = self.var_args.get()
         if self.fmt_magnet:
             nums = sorted(int(c) for c in self.fmt_codes if c.isdigit())
-            a = parsing.ArgsText.set_select_file(
-                a, parsing.ArgsText.compress_selection(nums) if nums else "")
+            a = parsing.set_select_file(
+                a, parsing.compress_selection(nums) if nums else "")
         else:
             chosen = sorted((it for it in self.fmt_items if it.code in self.fmt_codes),
                             key=lambda it: it.kind)
-            a = parsing.ArgsText.set_format(a, "+".join(it.code for it in chosen))
+            a = parsing.set_format(a, "+".join(it.code for it in chosen))
         self._set_args(a)
 
     def _refresh_fmt_selection(self):
@@ -563,7 +539,7 @@ class App:
         self.tree_formats.delete(*self.tree_formats.get_children())
         self._fmt_columns_for_engine()
         self.var_fmt_status.set("尚未載入")
-        self._set_args(parsing.ArgsText.set_select_file(self.var_args.get(), ""))
+        self._set_args(parsing.set_select_file(self.var_args.get(), ""))
 
     # -------------------------------------------------- 載入清單（背景拉取）
 
@@ -702,12 +678,12 @@ class App:
         使用者知道（欄位內容有變）；選取同步清空。兩個載入收尾共用同一套。"""
         if magnet_mode:
             what = "--select-file"
-            stale = parsing.ArgsText.get_select_file(self.var_args.get())
-            self._set_args(parsing.ArgsText.set_select_file(self.var_args.get(), ""))
+            stale = parsing.get_select_file(self.var_args.get())
+            self._set_args(parsing.set_select_file(self.var_args.get(), ""))
         else:
             what = "-f"
-            stale = parsing.ArgsText.get_format(self.var_args.get())
-            self._set_args(parsing.ArgsText.set_format(self.var_args.get(), ""))
+            stale = parsing.get_format(self.var_args.get())
+            self._set_args(parsing.set_format(self.var_args.get(), ""))
         if stale:
             self.log("已清除先前的 %s %s（清單來源已換）" % (what, stale))
         self._refresh_fmt_selection()
@@ -819,38 +795,40 @@ class App:
         t = self.tree_options
         kept = [t.index(s) for s in t.selection()]
         t.delete(*t.get_children())
+        cur_toks = parsing.tokens(self.var_args.get())
         children = []
         for o in self.cfg.get("options", []):
             children.append(t.insert("", "end", values=(o["name"], o["args"]),
-                                      tags=("on",) if self._is_option_on(o) else ()))
+                                      tags=("on",) if self._is_option_on(o, cur_toks) else ()))
         t.selection_set([children[i] for i in kept if i < len(children)])
         self._autofit_columns(t)          # 欄寬依實際內容調整（名稱/參數最寬那行為主）
 
     def _refresh_option_tags(self):
-        """只更新參數管理表的「已套用」高亮（參數列變動時用：
-        不重建列、不重算欄寬——手改參數每敲一鍵都走這裡，不能整表重填）。"""
+        """只更新參數管理表的「已套用」高亮（參數列變動時用）。"""
         t = self.tree_options
         opts = self.cfg["options"]
+        cur_toks = parsing.tokens(self.var_args.get())
         for iid in t.get_children():
             i = t.index(iid)
-            t.item(iid, tags=("on",) if i < len(opts) and self._is_option_on(opts[i])
+            t.item(iid, tags=("on",) if i < len(opts) and self._is_option_on(opts[i], cur_toks)
                    else ())
 
     def _is_option_on(self, o, cur=None):
         """已套用判定（token 級）：選項 token 序列連續出現在參數列中，且沒有
-        「更長且包含它」的其他選項也套用著（最具體者優先，避免一般版與加速版同時亮）。
-        cur 可指定要判定的參數字串（預設讀參數列現值）。"""
+        「更長且包含它」的其他選項也套用著（最具體者優先）。
+        cur 可傳已切好的 token tuple 或字串（預設讀參數列現值）。"""
         if cur is None:
-            cur = self.var_args.get()
-        cur = parsing.ArgsText.tokens(cur)
-        want = parsing.ArgsText.tokens(o["args"])
-        if not parsing.ArgsText.contains(cur, want):
+            cur = parsing.tokens(self.var_args.get())
+        elif isinstance(cur, str):
+            cur = parsing.tokens(cur)
+        want = parsing.tokens(o["args"])
+        if not parsing.contains(cur, want):
             return False
         for p in self.cfg["options"]:
-            pt = parsing.ArgsText.tokens(p["args"])
+            pt = parsing.tokens(p["args"])
             if p is not o and len(pt) > len(want) \
-                    and parsing.ArgsText.contains(pt, want) \
-                    and parsing.ArgsText.contains(cur, pt):
+                    and parsing.contains(pt, want) \
+                    and parsing.contains(cur, pt):
                 return False
         return True
 
@@ -864,22 +842,18 @@ class App:
         o = self.cfg["options"][idx]
         a = self.var_args.get()
         was_on = self._is_option_on(o)
-        # 預移其他「已套用」選項（長的先移）：必須用 _is_option_on 判定，不能只看
-        # token 子序列——一般版的 token 就存在於加速版字串内，只看子序列會先砍壞
-        # 加速版的連續序列，之後移除加速版時匹配不到、殘留 --downloader 碎片
         for p in sorted(self.cfg["options"],
-                        key=lambda p: -len(parsing.ArgsText.tokens(p["args"]))):
+                        key=lambda p: -len(parsing.tokens(p["args"]))):
             if p is not o and self._is_option_on(p, a):
-                a = parsing.ArgsText.remove(a, p["args"])
+                a = parsing.remove(a, p["args"])
         if was_on:
-            a = parsing.ArgsText.remove(a, o["args"])
+            a = parsing.remove(a, o["args"])
         else:
-            if parsing.ArgsText.get_format(o["args"]):
-                a = parsing.ArgsText.set_format(a, "")
-            a = parsing.ArgsText.move_format_first(parsing.ArgsText.add(a, o["args"]))
-        # 裸 set（不走 _set_args 的 _updating 防護）：這裡必須讓 _on_args_changed 的
-        # trace 跑到，參數管理高亮才會同步；防護版會把 trace 擋掉。
-        self.var_args.set(parsing.ArgsText.norm(a))
+            if parsing.get_format(o["args"]):
+                a = parsing.set_format(a, "")
+            a = parsing.move_format_first(parsing.add(a, o["args"]))
+        # 裸 set（不走 _set_args 防護）：讓 _on_args_changed 的 trace 同步高亮
+        self.var_args.set(parsing.norm(a))
 
     def _hint(self, text):
         """參數管理左側文字提示（取代彈窗）。"""
@@ -919,7 +893,7 @@ class App:
             self._hint("已取消編輯")
             return
         name = self.var_opt_name.get().strip()
-        err = self._save_option(name, parsing.ArgsText.norm(self.var_opt_args.get()))
+        err = self._save_option(name, parsing.norm(self.var_opt_args.get()))
         if err:
             self._hint("%s，沒有新增" % err)
             return
@@ -932,7 +906,7 @@ class App:
         if self.opt_editing is not None:               # 這顆是「儲存」
             name = self.var_opt_name.get().strip()
             err = self._save_option(name,
-                                    parsing.ArgsText.norm(self.var_opt_args.get()),
+                                    parsing.norm(self.var_opt_args.get()),
                                     self.opt_editing)
             if err:
                 self._hint("%s，沒有儲存" % err)
@@ -975,13 +949,10 @@ class App:
             self.cfg["options"].insert(min(idx, len(self.cfg["options"])), item)
             if was_on:
                 a = self.var_args.get()
-                if parsing.ArgsText.get_format(item["args"]):
-                    a = parsing.ArgsText.set_format(a, "")
-                a = parsing.ArgsText.move_format_first(
-                    parsing.ArgsText.add(a, item["args"]))
-                # 裸 set（不走 _set_args 防護）：讓 _on_args_changed 的 trace 跑到，
-                # 參數管理高亮才會同步
-                self.var_args.set(parsing.ArgsText.norm(a))
+                if parsing.get_format(item["args"]):
+                    a = parsing.set_format(a, "")
+                a = parsing.move_format_first(parsing.add(a, item["args"]))
+                self.var_args.set(parsing.norm(a))
             self._save_cfg()
             self._refill_options()
             self._update_opt_btns()
@@ -995,7 +966,7 @@ class App:
         o = self.cfg["options"][idx]
         was_on = self._is_option_on(o)
         if was_on:
-            self._set_args(parsing.ArgsText.remove(self.var_args.get(), o["args"]))
+            self._set_args(parsing.remove(self.var_args.get(), o["args"]))
         del self.cfg["options"][idx]
         self._save_cfg()
         self._undo_del = (idx, o, was_on)
@@ -1048,91 +1019,38 @@ class App:
 
     # ================================================== 連結 / 參數列變動
 
-    # 成對包覆引號（含貼上常見的智慧引號）
-    _QUOTE_PAIRS = (("\"", "\""), ("'", "'"), ("\u201c", "\u201d"), ("\u2018", "\u2019"))
-
     @staticmethod
-    def _path_candidates(text):
-        """路徑容錯候選（原樣優先）：原樣 → 逐層剝成對引號 → 反斜線反轉義（\\→\）。
-        正反斜線 Windows API 本就通吃，不互換；只產生候選、由呼叫端依序嘗試，
-        所以正常路徑（含 UNC 開頭 \\server\\share）不會被誤改，
-        而 JSON/Python 字串轉義出的雙反斜線會在反轉義候選命中。"""
-        out = []
-        seen = set()
-
-        def add(s):
-            if s and s not in seen:
-                seen.add(s)
-                out.append(s)
-
-        t = (text or "").strip()
-        add(t)
-        q = t
-        while len(q) >= 2 and (q[0], q[-1]) in App._QUOTE_PAIRS:
-            q = q[1:-1].strip()
-            add(q)
-        for c in list(out):                    # 每個候選再派生反轉義版本（\\→\）
-            add(c.replace("\\\\", "\\"))
-        return out
+    def _strip_quotes(text):
+        """去掉頭尾空白與成對標準引號（檔案總管「複製為路徑」會帶雙引號）。"""
+        s = (text or "").strip()
+        while len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+            s = s[1:-1].strip()
+        return s
 
     def links_file(self):
-        """連結框內容是清單檔路徑 → 回傳實際存在的路徑（容錯：引號 / 雙反斜線）；
-        不是檔案 → None。"""
-        for c in self._path_candidates(self.var_links.get()):
-            if os.path.isfile(c):
-                return c
-        return None
+        """連結框內容是存在的清單檔路徑 → 回傳路徑；否則 None。"""
+        p = self._strip_quotes(self.var_links.get())
+        return p if p and os.path.isfile(p) else None
 
     def urls(self):
-        """單行連結框的解析：內容是存在的檔案路徑（如 C:/path/to/files.txt）
-        → 讀檔內的連結清單；否則直接當連結字串解析（可空白分隔多個）。
-        被引號包住的整段連結也先剝引號再試。
-        結果備忘（連結框每敲一鍵、收尾比對都會叫這裡，不能每次重讀檔）：
-        清單檔以 (路徑, mtime, 大小) 為鍵——檔案換內容自動失效；stat 失敗時退
-        (路徑,) 為鍵（型別刻意不同於 stat 鍵，永不誤中）；直接解析以輸入文字
-        為鍵（純函數，永不過期）。備忘三元組 (鍵, 連結, 錯誤) 是唯一事實：
-        錯誤由 _urls_err 屬性讀出，不另存一份手動同步。"""
-        text = self.var_links.get()
+        """解析連結框：存在的檔案路徑 → 讀檔內清單；否則直接當連結字串解析。"""
+        self._urls_err = ""
         p = self.links_file()
         if p:
-            key = None
-            try:
-                st = os.stat(p)
-                key = (p, st.st_mtime_ns, st.st_size)
-            except OSError:
-                pass
-            if key is not None and self._urls_memo[0] == key:
-                return self._urls_memo[1]
             try:
                 with open(p, "r", encoding="utf-8-sig", errors="replace") as f:
-                    res, err = parsing.parse_urls(f.read()), ""
+                    return parsing.parse_urls(f.read())
             except OSError as ex:
-                res, err = [], "無法讀取清單檔：%s" % ex
-            self._urls_memo = (key if key is not None else (p,), res, err)
-            return res
-        if self._urls_memo[0] == text:
-            return self._urls_memo[1]
-        for c in self._path_candidates(text):
-            res = parsing.parse_urls(c)
-            if res:
-                self._urls_memo = (text, res, "")
-                return res
-        self._urls_memo = (text, [], "")
-        return []
-
-    @property
-    def _urls_err(self):
-        """最近一次 urls() 的讀檔錯誤（下載時提示用；讀 _urls_memo 第三欄，
-        urls() 剛跑完時必與本次輸入一致——不再另存一份靠紀律同步）。"""
-        return self._urls_memo[2]
+                self._urls_err = "無法讀取清單檔：%s" % ex
+                return []
+        return parsing.parse_urls(self._strip_quotes(self.var_links.get()))
 
     def first_link(self):
         u = self.urls()
         return u[0] if u else ""
 
     def single_link(self):
-        """可列清單的來源連結：直接輸入且恰好一個連結才回傳它；
-        清單檔路徑、多連結、空輸入一律回 ""（與 on_load_list 同一門檻）。"""
+        """可列清單的來源連結：直接輸入且恰好一個連結才回傳它；否則回 ""。"""
         text = self.var_links.get().strip()
         if not text or self.links_file():
             return ""
@@ -1140,45 +1058,19 @@ class App:
         return urls[0] if len(urls) == 1 else ""
 
     def _on_links_modified(self, *_):
-        """StringVar 的 write 回呼。單行 Entry 紀律：多行貼上整份退回——
-        換行不是空白，不把使用者的輸入重寫成另一個樣子；只有外圍的
-        換行 / 空白會修剪（複製連結常帶尾換行）。退回時狀態列指路清單檔。
-        之後：來源連結變了 → 清單作廢、移除 --select-file；下載確認作廢。
-        沒載入任何清單時走輕量路徑——不解析連結（urls() 會打磁碟），
-        只同步欄位與清 aria2c 殘留的 --select-file。"""
-        if self._reject_multiline(self.var_links, self._links_clean,
-                                 "已忽略多行貼上：多筆連結請存成 .txt，再輸入清單檔路徑"):
-            return          # set 再觸發本回呼一次，之後走正常流程
-        self._links_clean = self.var_links.get()
+        """連結框變動：清下載確認；來源改變就作廢已載入的格式清單。"""
         self._dl_confirm = None
         if not self.fmt_items and not self.fmt_source:
             a = self.var_args.get()
-            if parsing.ArgsText.get_select_file(a):
-                self._set_args(parsing.ArgsText.set_select_file(a, ""))
+            if parsing.get_select_file(a):
+                self._set_args(parsing.set_select_file(a, ""))
             self._fmt_columns_for_engine()
             return
-        if self.first_link() != self.fmt_source:
+        if self._strip_quotes(self.var_links.get()) != self.fmt_source:
             self._reset_formats()
 
-    def _reject_multiline(self, var, clean, msg):
-        """單行 Entry 紀律（連結 / 參數兩框共用同一套）：多行貼上整份退回——
-        換行不是空白，不把使用者的輸入重寫成另一個樣子；只有外圍的換行 /
-        空白會修剪（複製連結常帶尾換行）。退回時狀態列提示（msg）。
-        回 True = 已重設 var（write 回呼會再跑一次，之後走正常流程）。"""
-        text = var.get()
-        if "\r" not in text and "\n" not in text:
-            return False
-        t = text.strip()
-        if "\r" in t or "\n" in t:        # 換行在中間：單行框放不下，整份退回
-            var.set(clean)
-            self._set_status(msg, theme.ERR)
-        else:                            # 只有外圍換行 / 空白 → 修剪後照收
-            var.set(t)
-        return True
-
     def _set_args(self, text):
-        """程式改參數列（防護回呼；使用者手改不走這裡）。
-        參數語意變了 → 下載確認情境作廢（下次下載重新評估）。"""
+        """程式改參數列（防護回呼；使用者手改不走這裡）。"""
         self._dl_confirm = None
         self._updating = True
         try:
@@ -1187,22 +1079,16 @@ class App:
             self._updating = False
 
     def _on_args_changed(self, *_):
-        """使用者手改參數列：高亮同步跟著變（參數管理只換 tag，不重建表格）；
-        下載確認情境一併作廢。多行貼上整份退回（同連結框：換行不是空白）。"""
+        """使用者手改參數列：同步格式選取與參數管理高亮；作廢下載確認。"""
         if self._updating:
-            self._args_clean = self.var_args.get()   # 程式寫入必為單行，照樣記下
             return
-        if self._reject_multiline(self.var_args, self._args_clean,
-                                 "已忽略多行貼上：參數列是單行"):
-            return          # set 再觸發本回呼一次，之後走正常流程
-        self._args_clean = self.var_args.get()
         self._dl_confirm = None
         if self.fmt_items:
             if self.fmt_magnet:
-                want = {str(n) for n in parsing.ArgsText.expand_selection(
-                    parsing.ArgsText.get_select_file(self.var_args.get()))}
+                want = {str(n) for n in parsing.expand_selection(
+                    parsing.get_select_file(self.var_args.get()))}
             else:
-                want = {c for c in parsing.ArgsText.get_format(self.var_args.get()).split("+") if c}
+                want = {c for c in parsing.get_format(self.var_args.get()).split("+") if c}
             self.fmt_codes = {it.code for it in self.fmt_items if it.code in want}
             self._refresh_fmt_selection()
         self._refresh_option_tags()
@@ -1236,21 +1122,20 @@ class App:
             else:
                 self._set_status("請先輸入連結或清單檔路徑", theme.ERR)
             return
-        args = parsing.ArgsText.norm(self.var_args.get())
+        args = parsing.norm(self.var_args.get())
 
         # 需確認的情境：第一次按下 → 狀態列提示，再按一次才真的開始（免彈窗）
         confirm = None
         if engine == config.ENGINE_YTDLP:
-            # 合併 / 轉檔需要 ffmpeg：缺裝時提示確認（防呆）
-            fmt = parsing.ArgsText.get_format(args)
+            fmt = parsing.get_format(args)
+            toks = parsing.tokens(args)
             needs = ("+" in fmt or any(
-                parsing.ArgsText.has_option(args, o) for o in _FFMPEG_OPTS))
+                parsing.has_token_option(toks, o) for o in _FFMPEG_OPTS))
             if needs and not self.tools.get("ffmpeg"):
                 confirm = ("ffmpeg",
                            "未偵測到 ffmpeg，合併/轉檔可能失敗；再按一次「下載」繼續")
-        elif (parsing.ArgsText.get_select_file(args)
+        elif (parsing.get_select_file(args)
                 and sum(1 for u in urls if magnet.is_magnet(u)) > 1):
-            # --select-file 是全域選項，會套用到 -i 檔內每一個 BT 下載
             confirm = ("select-file",
                        "--select-file 會套用到所有磁力連結；再按一次「下載」繼續")
         if confirm and self._dl_confirm != confirm[0]:
@@ -1259,13 +1144,8 @@ class App:
             return
         self._dl_confirm = None
 
-        out_dir = self.save_path()
-        if out_dir is None:            # 欄位有字但不是絕對路徑 → 擋下（不靜默用舊位置）
-            self._set_status("「%s」不是絕對路徑，已中止下載"
-                             % self.var_outdir.get().strip(), theme.ERR)
-            return
+        out_dir = self._require_outdir("已中止下載")
         if not out_dir:
-            self._set_status(MSG_NO_OUTDIR, theme.ERR)
             return
         try:
             os.makedirs(out_dir, exist_ok=True)
@@ -1367,15 +1247,22 @@ class App:
 
     # ================================================== 純本地動作
 
-    def on_open_folder(self):
-        """開啟下載資料夾（使用者主動要求的總管動作；不存在則先建立）。"""
+    def _require_outdir(self, reject_suffix):
+        """確認並取得有效下載位置；非法或未設定時直接寫狀態列並回 None。"""
         path = self.save_path()
-        if path is None:              # 欄位有字但不是絕對路徑 → 不開营幕後的舊位置
-            self._set_status("「%s」不是絕對路徑，無法開啟"
-                             % self.var_outdir.get().strip(), theme.ERR)
-            return
+        if path is None:
+            self._set_status("「%s」不是絕對路徑，%s"
+                             % (self.var_outdir.get().strip(), reject_suffix), theme.ERR)
+            return None
         if not path:
             self._set_status(MSG_NO_OUTDIR, theme.ERR)
+            return None
+        return path
+
+    def on_open_folder(self):
+        """開啟下載資料夾（使用者主動要求的總管動作；不存在則先建立）。"""
+        path = self._require_outdir("無法開啟")
+        if not path:
             return
         try:
             os.makedirs(path, exist_ok=True)
