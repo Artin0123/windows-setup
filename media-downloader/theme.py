@@ -22,6 +22,19 @@ def _dpi_scale():
 
 
 SCALE = _dpi_scale()                 # 間距 / 欄寬 / 視窗尺寸的等比係數
+
+
+def heading_pad(level):
+    """表頭水平 padding：對齊 Tk 9 儲存格文字的預設内縮——源碼公式
+    （ttkTreeview.c DrawCells：round(4 × 縮放等級)）再扣掉 clam 表頭
+    border 元素的 2px（ttkClamTheme.c BorderElement 預設 borderwidth=2）。
+    100% → 2（恰為 Tk 8.6 時代的舊校準值）、125% → 3、150% → 4、200% → 6。"""
+    return max(1, int(4 * level + 0.5) - 2)   # int(x+0.5)：與 C 的 round() 同半進位
+
+
+HEAD_PAD = heading_pad(SCALE)       # 表頭水平 padding（對齊儲存格文字基準線）
+TEXT_INSET = HEAD_PAD + 2           # 儲存格與表頭文字的單側水平内縮（= round(4×等級)；
+                                    # 表頭 = clam border 2px + HEAD_PAD，兩者同寬）
 FONT_SIZE = 11                        # 字型固定 11（不隨顯示縮放放大；間距 / 欄寬才等比放大）
 FONT = (FONT_FAMILY, FONT_SIZE)
 
@@ -53,8 +66,8 @@ ICO = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                    "media-downloader.ico")
 
 TAB_PAD = (px(14), px(5))          # 分頁標籤內距（所有狀態一致）
-BTN_PAD = (px(10), px(3))          # 按鈕內距
-ROW_PAD = px(6)                   # Treeview 行高餘裕（linespace 之上：防高 DPI 中文切邊，實測校準）
+BTN_PAD = (px(12), px(5))          # 按鈕內距
+ROW_PAD = px(8)                   # Treeview 行高餘裕（linespace 之上：防高 DPI 中文切邊，實測校準）
 
 
 def apply(root):
@@ -101,10 +114,10 @@ def apply(root):
     style.map("Treeview",
               background=[("selected", ACCENT)],
               foreground=[("selected", SEL_FG)])
-    # 表頭水平 padding = 2：Tk 畫儲存格文字時有 2px 固定内縮，表頭要跟它
-    # 同基準線（實測同一字串下表頭 padding 0 → 内容右移 2px；6 → 左移 4px）
+    # 表頭水平 padding：由 heading_pad(SCALE) 依 Tk 9 源碼公式算出
+    #（見函式註解；Tk 8.6 時代的固定 2px 在 9 已改為隨縮放等級的公式）
     style.configure("Treeview.Heading", background=HEAD_BG, foreground=TEXT,
-                    relief="flat", padding=(px(2), px(3)), font=FONT)   # clam 內建 TkHeadingFont 較小，必須明確覆寫
+                    relief="flat", padding=(HEAD_PAD, px(3)), font=FONT)   # clam 內建 TkHeadingFont 較小，必須明確覆寫
     style.map("Treeview.Heading", background=[("active", BTN_ACTIVE)])
 
     for orient in ("Vertical", "Horizontal"):
