@@ -26,7 +26,7 @@ MAX_SELECT_SPAN = 100000
 
 
 class ArgsText:
-    """參數列字串處理（語義沿用 C# 版 media-downloader.ArgsText）。"""
+    """參數列字串處理：token 級套用判定與 -f / --select-file 的讀寫。"""
 
     @staticmethod
     def norm(s):

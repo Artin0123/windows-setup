@@ -1091,7 +1091,7 @@ class App:
 
     def on_fill_default_outdir(self):
         """「預設」：把位置填成系統 Downloads 並直接存回 config
-        （空欄位雖然也會 fallback 到這裡，按了就是明確設定，欄位與狀態列都看得到）。"""
+        ——下載前位置必須明確設定，這顆按鈕就是最短的設定路徑。"""
         p = config.default_output_dir()
         self.var_outdir.set(p)
         if (self.cfg.get("output_dir") or "") != p:
@@ -1100,7 +1100,7 @@ class App:
         self._set_status("已儲存下載位置：%s" % p, theme.DIM)
 
     def _on_outdir_return(self, _event=None):
-        """Enter = 按「儲存」；回 "break" 擋掉 Tk 預設（事件不再往下游傳）。"""
+        """Enter = 按「儲存」；回 "break" 止住 Tk 的後續預設處理。"""
         self.on_save_path()
         return "break"
 

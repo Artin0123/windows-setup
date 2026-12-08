@@ -3,7 +3,7 @@
 需要真實工具（yt-dlp / aria2c 走 PATH）；其中 yt-dlp 兩項需外網，
 aria2c 三項只用本機 loopback 伺服器（不對外連網）。
 分層對照：MD_PROC_TESTS=1 → 真子行程單元煙霧；MD_E2E_TESTS=1 → 真引擎端對端。
-全程單視窗（withdrawn）、訊息框攔截（錯誤訊息記錄供診斷）、逾時自帶現場。
+全程單視窗（withdrawn）、逾時自帶現場（狀態列與日誌尾附在訊息裡）。
 """
 import os
 import shutil
@@ -76,9 +76,7 @@ class E2ESmokeTests(unittest.TestCase):
         root.withdraw()
         self.root = root
         self.addCleanup(self._quiet_destroy, root)
-        # cfg 注入（不落盤）；gui 已全面零彈窗（提示走狀態列/日誌），
-        # msgs 保留為空清單供既有「不該有提示」斷言。
-        self.msgs = []
+        # cfg 注入（不落盤）；提示全走狀態列 / 日誌（gui 零彈窗，無攔截可言）。
         self.app = self.gui.App(root, tools=self.__class__.tools,
                                 cfg={"output_dir": self.out, "engine": "ytdlp",
                                      "options": [], "fmt_headers": []})
@@ -112,8 +110,8 @@ class E2ESmokeTests(unittest.TestCase):
 
     def assert_done(self, what, timeout=120):
         ok = self.run_until(lambda: self.app.job is None, timeout, what)
-        self.assertTrue(ok, "%s 逾時（%ds）｜彈窗：%s｜狀態：%s｜日誌尾：\n%s"
-                         % (what, timeout, self.msgs[-3:], self.app.var_status.get(),
+        self.assertTrue(ok, "%s 逾時（%ds）｜狀態：%s｜日誌尾：\n%s"
+                         % (what, timeout, self.app.var_status.get(),
                             self.log_tail()))
 
     def log_tail(self, n=6):
@@ -190,7 +188,6 @@ class E2ESmokeTests(unittest.TestCase):
         self.app.on_load_list()
         if not self.run_until(lambda: not self.app._loading, 150, "磁力 metadata"):
             self.skipTest("DHT 逾時（可能沒有來源），稍後再試")
-        self.assertFalse(self.msgs, "不該有彈窗：%s" % self.msgs)
         self.assertTrue(self.app.fmt_magnet, "未進入磁力清單模式｜狀態：%s" %
                        self.app.var_fmt_status.get())
         self.assertEqual(len(self.app.fmt_items), 100,     # 已知種子：199 − 99 佔位
@@ -232,7 +229,6 @@ class E2ESmokeTests(unittest.TestCase):
         self.app.on_download()
         self.assert_done("yt-dlp 下載（simulate）", 180)
         self.assertEqual(self.app.var_status.get(), "下載完成")
-        self.assertFalse(self.msgs, "不該有彈窗：%s" % self.msgs)
         self.assertIn("▶", self.app.txt_log.get("1.0", "end"))
 
     def test_ytdlp_format_list_e2e(self):
@@ -242,8 +238,7 @@ class E2ESmokeTests(unittest.TestCase):
         self.app._set_args("-f 18 extra")                   # 驗證載入後清殘留
         self.app.on_load_list()
         ok = self.run_until(lambda: not self.app._loading, 90, "yt-dlp -F")
-        self.assertTrue(ok, "-F 逾時｜彈窗：%s" % self.msgs[-3:])
-        self.assertFalse(self.msgs, "解析失敗：%s" % self.msgs)
+        self.assertTrue(ok, "-F 逾時｜狀態：%s" % self.app.var_fmt_status.get())
         self.assertFalse(self.app.fmt_magnet)
         self.assertTrue(len(self.app.fmt_items) > 10,
                         "格式數异常（%d）｜%s" % (len(self.app.fmt_items),

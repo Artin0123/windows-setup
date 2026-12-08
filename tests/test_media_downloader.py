@@ -1070,7 +1070,7 @@ class GuiStage3Tests(unittest.TestCase):
         app.cfg["output_dir"] = bad
         with mock.patch.object(runner, "DownloadJob") as job_cls:
             app.on_download()
-            job_cls.assert_not_called()              # 沒啟動下載（gui 已無 messagebox 可彈）
+            job_cls.assert_not_called()              # 沒啟動下載（提示只在狀態列 / 日誌）
         self.assertIn("無法建立下載資料夾", app.var_status.get())
         self.assertIsNone(app.job)
         self.assertIn("無法建立下載資料夾", app.txt_log.get("1.0", "end"))

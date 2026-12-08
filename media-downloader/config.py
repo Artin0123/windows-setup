@@ -2,8 +2,8 @@
 
 只存 4 個鍵：output_dir / engine / options / fmt_headers（yt-dlp 上次實際解析的表頭，
 當預設欄位用）。原子寫入（.tmp → os.replace）。
-讀檔與存檔共用 normalize 同一套體檢規則（不會兩頭漂移）；
-options / fmt_headers 是空清單就照存——使用者刪光不會在下次啟動時復活預設。
+讀檔與存檔共用 normalize 同一套體檢規則；
+options / fmt_headers 是空清單就照存（空也是合法值）。
 基準目錄以本檔所在位置定位，不依賴 os.getcwd()（從捷徑啟動也不會跑偏）。
 """
 import json
@@ -56,7 +56,7 @@ def load(path=None):
 
 def save(cfg, path=None):
     """原子寫入：先寫 config.json.tmp，再 os.replace 抵達（不會出現半成品）。
-    存前先過 normalize——與載入同一套規則，不會讀寫兩頭漂移。"""
+    存前先過 normalize（與載入同一套體檢規則）。"""
     p = path or CONFIG_FILE
     data = normalize(cfg)
     tmp = p + ".tmp"
@@ -88,8 +88,8 @@ def parse_output_dir(s):
 
 def normalize(data):
     """任意外來 dict → 標準 4 鍵結構（讀檔與存檔共用同一套體檢規則）。
-    鍵存在才覆蓋：options / fmt_headers 可以是空清單（使用者刪光就存空，
-    下次啟動不會復活預設）；沒有這個鍵或型態不對才回退預設。"""
+    鍵存在才覆蓋：options / fmt_headers 可以是空清單（空也是合法值）；
+    沒有這個鍵或型態不對才用預設。"""
     cfg = default()
     if not isinstance(data, dict):
         return cfg
