@@ -1,8 +1,36 @@
 using System; using System.IO; using System.Diagnostics; using System.Threading; using System.Linq; using System.Text.RegularExpressions;
 // 需以 winexe 編譯（setup.ps1 已指定），否則開機會閃出主控台視窗
 class Launcher {
+    static readonly string ScoopRoot = GetScoopRoot();
+
+    static string GetScoopRoot(){
+        var env = Environment.GetEnvironmentVariable("SCOOP");
+        if(!string.IsNullOrWhiteSpace(env)) return env.Trim().Replace('/', '\\').TrimEnd('\\');
+
+        foreach(var raw in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';')){
+            var dir = raw.Replace('/', '\\').Trim(' ', '"', '\\');
+            if(dir.Length > 6 && dir.EndsWith("\\shims", StringComparison.OrdinalIgnoreCase) && File.Exists(dir + "\\scoop.ps1"))
+                return dir.Substring(0, dir.Length - 6);
+        }
+
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        var cfg = Path.Combine(string.IsNullOrWhiteSpace(xdg) ? Path.Combine(home, ".config") : xdg, "scoop\\config.json");
+        try {
+            if(File.Exists(cfg)){
+                var m = Regex.Match(File.ReadAllText(cfg), "\"root_path\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)+)\"");
+                if(m.Success){
+                    var rp = Regex.Unescape(m.Groups[1].Value).Trim().Replace('/', '\\').TrimEnd('\\');
+                    if(rp.Length > 0) return rp;
+                }
+            }
+        } catch {}
+
+        return Path.Combine(home, "scoop");
+    }
+
     static string GetLatestDir(string appName){
-        var appRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "scoop\\apps\\" + appName);
+        var appRoot = Path.Combine(ScoopRoot, "apps", appName);
         try {
             if(!Directory.Exists(appRoot)) return null;
             var dirs = Directory.GetDirectories(appRoot).Where(d => Path.GetFileName(d) != "current");
