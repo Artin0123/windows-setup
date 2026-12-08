@@ -49,7 +49,7 @@ function Invoke-WindowsSetup {
         return "$env:USERPROFILE\scoop"
     }
 
-    $portableDir = Join-Path $env:USERPROFILE 'portable-exe'
+    $portableDir = Join-Path $env:USERPROFILE 'uwu\portable-exe'
     $shimsDir    = Join-Path (Get-ScoopRoot) 'shims'
     $work        = Join-Path $env:TEMP 'windows-setup'
     $buildDir    = Join-Path $work 'build'
