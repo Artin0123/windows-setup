@@ -428,6 +428,42 @@ class MagnetTests(unittest.TestCase):
         self.assertEqual(magnet.format_size(-5), "0 B")
         self.assertEqual(magnet.format_size(1024), "1.0 KiB")
 
+    def test_hex_hash(self):
+        h40 = "0123456789ABCDEF0123456789ABCDEF01234567"
+        self.assertEqual(magnet.hex_hash(h40), h40.lower())
+        self.assertEqual(magnet.hex_hash("A" * 32), "00" * 20)   # 32 base32 → 40 hex
+        self.assertEqual(magnet.hex_hash("bad"), "")
+
+    def test_fetch_cache_valid_and_reject_html(self):
+        raw = bd([("info", bd([("length", bi(42)), ("name", bs("a.bin"))]))])
+        import gzip
+
+        class FakeResp:
+            def __init__(self, body, enc=""):
+                self._body = body
+                self.headers = {"Content-Encoding": enc} if enc else {}
+
+            def read(self, _n=-1):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        h = "0123456789abcdef0123456789abcdef01234567"
+        with mock.patch("urllib.request.urlopen", return_value=FakeResp(gzip.compress(raw), "gzip")):
+            data, ti = magnet.fetch_cache(h)
+        self.assertEqual(data, raw)
+        self.assertIsNotNone(ti)
+        self.assertEqual(ti.visible[0].path, "a.bin")
+
+        with mock.patch("urllib.request.urlopen", return_value=FakeResp(b"<html>404</html>")):
+            data, ti = magnet.fetch_cache(h)
+        self.assertIsNone(data)
+        self.assertIsNone(ti)
+
 
 def bs(s):
     b = s.encode("utf-8") if isinstance(s, str) else s

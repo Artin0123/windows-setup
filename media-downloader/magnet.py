@@ -2,8 +2,11 @@
 
 零第三方依賴；.torrent 以自寫 bencode 解析。
 """
+import base64
+import gzip
 import os
 import re
+import urllib.request
 
 MAX_DEPTH = 64                       # bencode 巢狀深度上限
 MAX_BYTES = 20 * 1024 * 1024         # .torrent 上限 20 MB
@@ -27,6 +30,10 @@ META_ARGS = (
     " --show-console-readout=false --download-result=hide --console-log-level=error")
 
 
+# 公開 .torrent 快取站（命中可免啟動 aria2c 與等待 DHT；失敗靜默退回 aria2c）
+CACHE_URL = "https://itorrents.org/torrent/%s.torrent"
+
+
 def is_magnet(url):
     """是否為支援的磁力連結（40 hex 或 32 base32 infohash）。"""
     return bool(url) and _RE.match(url.strip()) is not None
@@ -36,6 +43,40 @@ def info_hash(url):
     """infohash（統一轉小寫）；不是支援的磁力回 ""。"""
     m = _RE.match((url or "").strip())
     return m.group(1).lower() if m else ""
+
+
+def hex_hash(h):
+    """40 hex 或 32 base32 infohash → 40 碼小寫 hex；無效回 ""。"""
+    h = (h or "").strip()
+    if len(h) == 40 and re.fullmatch(r"[0-9A-Fa-f]{40}", h):
+        return h.lower()
+    if len(h) == 32:
+        try:
+            return base64.b32decode(h.upper()).hex()
+        except Exception:
+            return ""
+    return ""
+
+
+def fetch_cache(h, timeout=3):
+    """向公開 .torrent 快取站抓取 metadata；命中並通過解析回 (bytes, TorrentInfo)，否則 (None, None)。"""
+    hh = hex_hash(h)
+    if not hh:
+        return None, None
+    req = urllib.request.Request(
+        CACHE_URL % hh.upper(),
+        headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read(MAX_BYTES + 1)
+        if len(data) > MAX_BYTES:
+            return None, None
+        if data[:2] == b"\x1f\x8b":
+            data = gzip.decompress(data)
+        ti = torrent_info(data)
+        return (data, ti) if ti is not None else (None, None)
+    except Exception:
+        return None, None
 
 
 def format_size(n):

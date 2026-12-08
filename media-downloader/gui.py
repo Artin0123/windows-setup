@@ -641,7 +641,7 @@ class App:
         self._accept_list_args(magnet_mode=False)   # 殘留 -f 清除（收尾共用）
 
     def _load_magnet(self, url):
-        self._begin_load(url, "取得磁力資訊中…（通常 5～30 秒）")
+        self._begin_load(url, "取得磁力資訊中…")
         exe = self.tools["aria2c"]
         h = magnet.info_hash(url)
 
@@ -650,18 +650,26 @@ class App:
             ti = magnet.torrent_info_file(torrent) if torrent else None
             err, timed_out, code = "", False, 0
             if ti is None:
-                # 沒有快取或快取壞掉 → 重新抓一份（aria2c 會直接覆寫 <hash>.torrent）
                 self._ensure_temp_root()
-                argv = ([exe] + parsing.split_args(magnet.META_ARGS)
-                        + ["-d", self._temp_root, url])
-                started, code, so, se, timed_out = runner.run_cmd(argv, timeout=60)
                 torrent = os.path.join(self._temp_root, h + ".torrent")
-                ti = (magnet.torrent_info_file(torrent)
-                      if started and os.path.exists(torrent) else None)
+                raw_data, ti = magnet.fetch_cache(h, timeout=3)
                 if ti is not None:
-                    self.torrent_cache[h] = torrent     # 快取命中後不必再等 DHT
-                elif not timed_out:
-                    err = self._filter_dht_noise((so or "").strip() or se)[-ERR_TAIL_CHARS:]
+                    try:
+                        with open(torrent, "wb") as f:
+                            f.write(raw_data)
+                        self.torrent_cache[h] = torrent
+                    except OSError:
+                        pass
+                else:
+                    argv = ([exe] + parsing.split_args(magnet.META_ARGS)
+                            + ["-d", self._temp_root, url])
+                    started, code, so, se, timed_out = runner.run_cmd(argv, timeout=60)
+                    ti = (magnet.torrent_info_file(torrent)
+                          if started and os.path.exists(torrent) else None)
+                    if ti is not None:
+                        self.torrent_cache[h] = torrent     # 快取命中後不必再等 DHT
+                    elif not timed_out:
+                        err = self._filter_dht_noise((so or "").strip() or se)[-ERR_TAIL_CHARS:]
             self._post(lambda: self._finish_list_magnet(url, ti, timed_out, code, err))
 
         self._spawn(work)
