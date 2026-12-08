@@ -2,7 +2,8 @@
 
 跑法（倉庫根目錄）：python -m unittest discover -s tests -v
 直接執行：python tests/test_media_downloader.py
-全程無 GUI、無網路；可在無顯示環境執行。
+預設全程零子行程、零可見視窗（GUI 測試的視窗都是 withdrawn）；
+需要真實子行程的 runner 測試設 MD_PROC_TESTS=1 才跑。
 """
 import os
 import shutil
@@ -39,27 +40,33 @@ class ConfigTests(unittest.TestCase):
         p = self.path()
         cfg = config.load(p)
         self.assertTrue(os.path.exists(p))
-        self.assertEqual(sorted(cfg), ["engine", "options", "output_dir"])
+        self.assertEqual(sorted(cfg), ["engine", "fmt_headers", "options", "output_dir"])
         self.assertEqual(cfg["output_dir"], "")
         self.assertEqual(cfg["engine"], "ytdlp")
+        self.assertEqual(cfg["fmt_headers"], [])
         self.assertEqual(len(cfg["options"]), 7)
         self.assertEqual(cfg["options"][0]["name"], "檔案下載 (aria2c)")
+        self.assertEqual(cfg["options"][0]["engine"], "aria2c")   # 預設選項带引擎歸屬
+        self.assertEqual(cfg["options"][1]["engine"], "ytdlp")
         with open(p, "rb") as f:
             raw = f.read()
         self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))       # 無 BOM
         self.assertEqual(config.load(p), cfg)                   # 讀寫往返穩定
 
-    def test_roundtrip_three_keys(self):
+    def test_roundtrip_four_keys(self):
         p = self.path()
         cfg = config.load(p)
         cfg["output_dir"] = "D:\\dl"
         cfg["engine"] = config.ENGINE_ARIA2
         cfg["options"].append({"name": "自訂", "args": "-f 18"})
+        cfg["fmt_headers"] = ["ID", "EXT", "CH", "PROTO", "TBR"]
         config.save(cfg, p)
         cfg2 = config.load(p)
         self.assertEqual(cfg2["output_dir"], "D:\\dl")
         self.assertEqual(cfg2["engine"], "aria2c")
-        self.assertEqual(cfg2["options"][-1], {"name": "自訂", "args": "-f 18"})
+        self.assertEqual(cfg2["options"][-1],
+                         {"name": "自訂", "args": "-f 18", "engine": ""})
+        self.assertEqual(cfg2["fmt_headers"], ["ID", "EXT", "CH", "PROTO", "TBR"])
         self.assertEqual(len(cfg2["options"]), 8)
 
     def test_save_is_atomic_no_tmp_left(self):
@@ -76,16 +83,21 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg, config.default())
 
     def test_bad_types_fall_back_per_key(self):
-        """讀入端對不合法型態逐鍵回退（非字串的 output_dir、未知 engine、壞選項）。"""
+        """讀入端對不合法型態逐鍵回退（非字串的 output_dir、未知 engine、壞選項、壞表頭）。"""
         p = self.path()
         with open(p, "w", encoding="utf-8") as f:
             f.write('{"output_dir": 123, "engine": "telnet", '
-                    '"options": [{"name": "ok", "args": "a"}, '
-                    '{"name": 5, "args": "b"}, "不是選項"]}')
+                    '"options": [{"name": "ok", "args": "a", "engine": "aria2c"}, '
+                    '{"name": "bad", "args": "b", "engine": "telnet"}, '
+                    '{"name": 5, "args": "c"}, "不是選項"], '
+                    '"fmt_headers": ["ID", 7, null, "", "EXT"]}')
         cfg = config.load(p)
         self.assertEqual(cfg["output_dir"], "")
         self.assertEqual(cfg["engine"], "ytdlp")
-        self.assertEqual(cfg["options"], [{"name": "ok", "args": "a"}])
+        self.assertEqual(cfg["options"],
+                         [{"name": "ok", "args": "a", "engine": "aria2c"},
+                          {"name": "bad", "args": "b", "engine": ""}])   # 壞引擎回退通用
+        self.assertEqual(cfg["fmt_headers"], ["ID", "EXT"])   # 非字串 / 空欄位剔除
 
     def test_pipe_and_quote_option_names(self):
         p = self.path()
@@ -97,18 +109,27 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg2["options"][-1]["name"], name)
         self.assertEqual(cfg2["options"][-1]["args"], '-o "%(title)s.%(ext)s"')
 
-    def test_resolve_output_dir(self):
+    def test_empty_lists_stay_empty(self):
+        """options / fmt_headers 刪光存空清單 → 讀回也是空（不會復活預設）。"""
+        p = self.path()
+        cfg = config.load(p)
+        cfg["options"] = []
+        cfg["fmt_headers"] = []
+        config.save(cfg, p)
+        cfg2 = config.load(p)
+        self.assertEqual(cfg2["options"], [])
+        self.assertEqual(cfg2["fmt_headers"], [])
+
+    def test_parse_output_dir(self):
+        """輸入體檢：空 → ""；絕對 / 環境變數 → 正規化；相對名稱 → None（擋下）。"""
         home = os.path.expanduser("~")
-        self.assertEqual(config.resolve_output_dir({"output_dir": ""}),
-                         os.path.join(home, "Downloads"))
-        self.assertEqual(config.resolve_output_dir({"output_dir": "   "}),
-                         os.path.join(home, "Downloads"))
-        self.assertEqual(config.resolve_output_dir({"output_dir": "D:\\Downloads"}),
-                         "D:\\Downloads")                       # 絕對路徑不動
-        self.assertEqual(config.resolve_output_dir({"output_dir": "sub dir"}),
-                         os.path.normpath(os.path.join(config.BASE_DIR, "sub dir")))
-        expanded = config.resolve_output_dir({"output_dir": "%USERPROFILE%\\dl"})
-        self.assertEqual(expanded, os.path.normpath(os.path.join(home, "dl")))
+        self.assertEqual(config.parse_output_dir(""), "")
+        self.assertEqual(config.parse_output_dir("  "), "")
+        self.assertIsNone(config.parse_output_dir("R"))      # 純名稱：不猜基準
+        self.assertIsNone(config.parse_output_dir("a\\b"))
+        self.assertEqual(config.parse_output_dir("D:\\x\\..\\y"), "D:\\y")
+        self.assertEqual(config.parse_output_dir("%USERPROFILE%\\dl"),
+                         os.path.normpath(os.path.join(home, "dl")))
 
 
 # ==================================================================== ArgsText
@@ -132,6 +153,39 @@ class ArgsTextNormTests(unittest.TestCase):
     def test_remove_keeps_quoted_token_intact(self):
         self.assertEqual(ArgsText.remove('a --downloader-args "aria2c:-x4" b',
                                           '--downloader-args "aria2c:-x4"'), "a b")
+
+    def test_token_level_matching(self):
+        """token 級比對：引號内含空白不誤中、貼近 / = 寫法認得、子字組不誤判。"""
+        # 舊子字串比對會誤中：-k2m 只是引號值裡的一段，不是獨立選項
+        self.assertFalse(ArgsText.has('a "b -k2m c" d', "-k2m"))
+        self.assertTrue(ArgsText.has('--downloader-args "aria2c:-x4 -k2m"',
+                                     '--downloader-args "aria2c:-x4 -k2m"'))
+        # 引號內含空白的 token：移除後重組會自動補引號
+        self.assertEqual(ArgsText.remove('-f 18 --downloader-args "a b" -x',
+                                          '--downloader-args "a b"'),
+                         '-f 18 -x')
+
+    def test_has_output_option_attached_forms(self):
+        """-o"x" / -Pdir / --output= 這些貼近寫法都算指定了輸出位置。"""
+        self.assertTrue(ArgsText.has_output_option('-o"%(title)s.%(ext)s"'))
+        self.assertTrue(ArgsText.has_output_option("-PD:\\dl"))
+        self.assertTrue(ArgsText.has_output_option("--output=x"))
+        self.assertFalse(ArgsText.has_output_option("--output-na-template t"))
+
+    def test_has_option(self):
+        """單一選項存在判定：精確 / = / 短選項貼近都算；純前綴不誤判。"""
+        self.assertTrue(ArgsText.has_option("-d D:\\dl", "-d"))
+        self.assertTrue(ArgsText.has_option("-dD:\\dl", "-d"))            # 短選項貼近值
+        self.assertTrue(ArgsText.has_option("--dir=D:\\dl", "--dir"))     # = 寫法
+        self.assertTrue(ArgsText.has_option("--dir D:\\dl", "--dir"))
+        self.assertFalse(ArgsText.has_option("--dirx a", "--dir"))         # 純前綴不誤判
+        self.assertFalse(ArgsText.has_option("-x4", "-d"))
+        self.assertFalse(ArgsText.has_option("", "-d"))
+
+    def test_single_quotes_are_literal_windows(self):
+        """Windows 不認單引號：解析與切詞同一套現實，不虚構 Unix 式 quoting。"""
+        self.assertEqual(ArgsText.get_format("-f 'bv'"), "'bv'")
+        self.assertEqual(parsing.split_args("-f 'bv'"), ["-f", "'bv'"])
 
 
 class FormatArgTests(unittest.TestCase):
@@ -216,7 +270,7 @@ class SplitArgsTests(unittest.TestCase):
 
     def test_escaped_quote_and_trailing_backslashes(self):
         self.assertEqual(parsing.split_args('"a \\" b"'), ['a " b'])   # \" → 字面引號
-        self.assertEqual(parsing.split_args(r'"C:\dir\"'), ['C:\dir"'])  # 2n+1 反斜線 + 引號
+        self.assertEqual(parsing.split_args(r'"C:\dir\"'), [r'C:\dir"'])  # 2n+1 反斜線 + 引號
         self.assertEqual(parsing.split_args(r'"C:\dir\\"'), ['C:\dir\\'])      # 2n 反斜線 + 引號
         self.assertEqual(parsing.split_args(r'"C:\dir"'), [r'C:\dir'])           # 結尾 0 反斜線
 
@@ -520,13 +574,13 @@ class BuildCmdTests(unittest.TestCase):
         cmd = runner.build_cmd("ytdlp", "yt-dlp", '-f 18 -o "x.%(ext)s"',
                                "D:\\dl", "b.txt")
         self.assertEqual(cmd, ["yt-dlp", "-f", "18", "-o", "x.%(ext)s",
-                                "--batch-file", "b.txt"])        # 有 -o → 不補 -P
+                                "--encoding", "utf-8", "--batch-file", "b.txt"])  # 有 -o → 不補 -P
 
     def test_ytdlp_adds_output_dir(self):
         cmd = runner.build_cmd("ytdlp", "yt-dlp", "--write-thumbnail --skip-download",
                                "D:\\dl", "b.txt")
         self.assertEqual(cmd, ["yt-dlp", "--write-thumbnail", "--skip-download",
-                                "-P", "D:\\dl", "--batch-file", "b.txt"])
+                                "--encoding", "utf-8", "-P", "D:\\dl", "--batch-file", "b.txt"])
 
     def test_ytdlp_downloader_args_split(self):
         cmd = runner.build_cmd("ytdlp", "yt-dlp",
@@ -536,12 +590,32 @@ class BuildCmdTests(unittest.TestCase):
         self.assertEqual(cmd, ["yt-dlp", "bestvideo+bestaudio/best",
                                "--downloader", "aria2c",
                                "--downloader-args", "aria2c:-x4 -k2m",
+                               "--encoding", "utf-8",
                                "-P", "D:\\dl", "--batch-file", "b.txt"])
+
+    def test_ytdlp_existing_encoding_not_duplicated(self):
+        """使用者參數列已給 --encoding → 不再重複補（尊重其設定）。"""
+        cmd = runner.build_cmd("ytdlp", "yt-dlp", "--encoding big5", "D:\\dl", "b.txt")
+        self.assertEqual(cmd.count("--encoding"), 1)          # 使用者的保留、不重複補
+        cmd = runner.build_cmd("ytdlp", "yt-dlp", "--encoding=cp950",
+                               "D:\\dl", "b.txt")
+        self.assertEqual(sum(1 for a in cmd
+                             if a == "--encoding" or a.startswith("--encoding=")),
+                         1)                                   # = 寫法同樣不重複
+        self.assertIn("--encoding=cp950", cmd)
 
     def test_aria2c_summary_interval_appended(self):
         cmd = runner.build_cmd("aria2c", "aria2c", "-x4 -k2m", "D:\\dl", "b.txt")
         self.assertEqual(cmd, ["aria2c", "-x4", "-k2m", "--summary-interval=1",
                                "-d", "D:\\dl", "-i", "b.txt"])
+
+    def test_aria2c_user_dir_not_overridden(self):
+        """使用者自帶 -d/--dir → 不再補 -d（同 ytdlp 的 -P 檢查；aria2c 重複 -d 是後者勝）。"""
+        cmd = runner.build_cmd("aria2c", "aria2c", "-x4 -d E:\\x", "D:\\dl", "b.txt")
+        self.assertEqual(cmd.count("-d"), 1)
+        self.assertEqual(cmd[cmd.index("-d") + 1], "E:\\x")
+        cmd = runner.build_cmd("aria2c", "aria2c", "--dir=E:\\x", "D:\\dl", "b.txt")
+        self.assertNotIn("D:\\dl", cmd)
 
     def test_aria2c_existing_interval_not_duplicated(self):
         cmd = runner.build_cmd("aria2c", "aria2c", "--summary-interval=5 -x4",
@@ -570,9 +644,15 @@ class BuildCmdTests(unittest.TestCase):
         self.assertEqual(runner.apply_torrent_cache([], cache), [])    # 空集合防護
         self.assertEqual(runner.apply_torrent_cache(urls, None), urls) # 無快取表原樣
 
+    def test_find_tool_missing(self):
+        self.assertIsNone(runner.find_tool("絕對不存在的工具-xyz-123"))
 
+
+@unittest.skipUnless(os.environ.get("MD_PROC_TESTS"),
+                     "真實子行程測試：設 MD_PROC_TESTS=1 才跑（預設測試零子行程）")
 class RunnerProcessTests(unittest.TestCase):
-    """run_cmd / DownloadJob 的本機行程煙霧測試（不需要網路與 GUI）。"""
+    """run_cmd / DownloadJob 對真實子行程的煙霧測試（不需要網路與 GUI）。
+    這裡會真的 spawn python 子行程，故預設跳過，需要時設 MD_PROC_TESTS=1。"""
 
     def _drain(self, job, timeout=10):
         events = []
@@ -590,8 +670,9 @@ class RunnerProcessTests(unittest.TestCase):
                 break
         return events
 
-    def test_find_tool_missing(self):
-        self.assertIsNone(runner.find_tool("絕對不存在的工具-xyz-123"))
+    def test_find_tool_missing_real(self):
+        """真實 PATH 上找得到 python（自身所在）：驗證 shutil.which 路徑回傳非空。"""
+        self.assertTrue(runner.find_tool("python"))
 
     def test_run_cmd_ok(self):
         started, code, so, se, timed_out = runner.run_cmd(
@@ -671,6 +752,7 @@ class GuiAppTests(unittest.TestCase):
 
     def make_app(self, tools, engine="ytdlp"):
         root = self.tk.Tk()
+        root.withdraw()               # 一建立就藏：App 初始化裡的 update_idletasks 會短暫映射視窗
         self.theme.apply(root)
         cfg = {"output_dir": "", "engine": engine,
                "options": [{"name": "o", "args": "-f 18"}]}
@@ -708,11 +790,10 @@ class GuiAppTests(unittest.TestCase):
         self.assertEqual(app.var_engine.get(), "ytdlp")
 
     def test_both_missing_mock(self):
-        """mock：兩引擎皆不可用 → 錯誤提示一次、兩鈕禁用 ✘、下載禁用。"""
-        with mock.patch.object(self.gui.messagebox, "showerror") as err:
-            app = self.make_app(self.TOOLS_NONE)
-        err.assert_called_once()                                # 啟動錯誤提示
-        self.assertIn("yt-dlp", err.call_args[0][1])
+        """mock：兩引擎皆不可用 → 狀態列紅字提示（不彈窗）、兩鈕禁用 ✘、下載禁用。"""
+        app = self.make_app(self.TOOLS_NONE)
+        self.assertIn("找不到 yt-dlp 與 aria2c", app.var_status.get())   # 狀態列提示
+        self.assertIn("yt-dlp", app.txt_log.get("1.0", "end"))       # 日誌也有一筆
         self.assertTrue(app.rb_ytdlp.instate(["disabled"]))
         self.assertTrue(app.rb_aria2c.instate(["disabled"]))
         self.assertIn("✘", app.rb_ytdlp.cget("text"))
@@ -726,6 +807,13 @@ class GuiAppTests(unittest.TestCase):
         self.assertEqual(app.var_engine.get(), "aria2c")
         self.assertEqual(app.cfg["engine"], "aria2c")
         save_mock.assert_not_called()                            # 注入 cfg 不落盤
+
+    def test_default_window_size_equals_min(self):
+        """視窗預設尺寸 = 最小尺寸（880×620 邏輯像素，隨縮放等比）。"""
+        app = self.make_app(self.TOOLS_ALL)
+        app.root.update()
+        self.assertEqual((app.root.winfo_width(), app.root.winfo_height()),
+                         (self.theme.px(880), self.theme.px(620)))
 
     def test_tab_switch_no_resize(self):
         """切換分頁不改變視窗大小（高度永遠不跳動）。"""
@@ -764,31 +852,830 @@ class GuiAppTests(unittest.TestCase):
         self.assertIn(str(self.theme.FONT_SIZE), res.split())
         self.assertEqual(style.lookup("Treeview", "font"), res)  # 與資料列同一套
 
-    def test_scrollbar_autohide(self):
-        """捲軸只在內容超過可視範圍時出現。"""
-        app = self.make_app(self.TOOLS_ALL)
-        self.assertEqual(app.sb_links_y.winfo_manager(), "")     # 空內容 → 隱藏
-        self.assertEqual(app.sb_links_x.winfo_manager(), "")
-        app.txt_links.insert("1.0", "\n".join("行 %d" % i for i in range(200)))
-        app.root.update()
-        self.assertEqual(app.sb_links_y.winfo_manager(), "grid")   # 超過高度 → 顯示
-        app.txt_links.delete("1.0", "end")
-        app.txt_links.insert("1.0", "x" * 5000)                 # 只超過寬度
-        app.root.update()
-        self.assertEqual(app.sb_links_x.winfo_manager(), "grid")
-        self.assertEqual(app.sb_links_y.winfo_manager(), "")    # 高度沒超過 → 直向仍隱藏
+    def test_scrollbar_visible_logic(self):
+        """捲軸顯示決策（純邏輯，不映射任何視窗就能驗「顯示」分支）。"""
+        class FakeWidget:
+            def __init__(self, mapped):
+                self.mapped = mapped
 
-    def test_log_scrollbar_autohide(self):
+            def winfo_ismapped(self):
+                return self.mapped
+
+        sv = self.theme.scrollbar_visible
+        self.assertTrue(sv(FakeWidget(True), "0.0", "0.5"))     # 超過 → 顯示
+        self.assertTrue(sv(FakeWidget(True), "0.3", "1.0"))    # 頂端已捲過 → 顯示
+        self.assertFalse(sv(FakeWidget(True), "0.0", "1.0"))    # 沒超過 → 隱藏
+        self.assertFalse(sv(FakeWidget(False), "0.0", "0.5"))   # 未映射 → 隱藏（分頁未選取）
+        self.assertFalse(sv(FakeWidget(False), "0.0", "1.0"))
+        self.assertFalse(sv(FakeWidget(True), "垃圾", "也垃"))    # 壞輸入 → 隱藏
+
+    def test_links_box_is_single_line_entry(self):
+        """連結框是單行 Entry（不是多行 Text）：清單檔改用路徑指定。"""
         app = self.make_app(self.TOOLS_ALL)
-        app.notebook.select(app.tab_log)
-        app.root.update()
+        self.assertIsInstance(app.ent_links, self.tk.Entry)
+
+    def test_scrollbar_autohide_hidden_branch(self):
+        """整合（視窗全程 hidden）：withdrawn 下捲軸一律保持隱藏。"""
+        app = self.make_app(self.TOOLS_ALL)
         app.log("單行")
         app.root.update()
-        self.assertEqual(app.log_sb_y.winfo_manager(), "")    # 沒超過高度 → 隱藏
-        for i in range(200):
-            app.log("行 %d" % i)
+        self.assertEqual(app.log_sb_y.winfo_manager(), "")
+
+
+import queue as queue_mod
+
+
+class GuiStage3Tests(unittest.TestCase):
+    """階段 3 互動：參數管理套用 / 格式選取 / 磁力清單 / 下載流程（mock DownloadJob）。"""
+
+    TOOLS_ALL = {"ytdlp": "C:/x/yt-dlp.exe", "aria2c": "C:/x/aria2c.exe",
+                 "ffmpeg": None}
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import tkinter as tk
+            r = tk.Tk()
+            r.destroy()
+        except Exception:
+            raise unittest.SkipTest("無顯示環境，跳過 GUI 測試")
+        import gui
+        import theme
+        cls.tk, cls.gui, cls.theme = tk, gui, theme
+
+    def make_app(self, engine="ytdlp", links="", options=None):
+        root = self.tk.Tk()
+        root.withdraw()               # 一建立就藏：App 初始化裡的 update_idletasks 會短暫映射視窗
+        self.theme.apply(root)
+        cfg = {"output_dir": "", "engine": engine,
+               "options": options if options is not None else [
+                   {"name": "僅最佳音訊", "args": "-f bestaudio"},
+                   {"name": "最佳視訊和音訊", "args": "bestvideo+bestaudio/best"},
+                   {"name": "加速版", "args":
+                    'bestvideo+bestaudio/best --downloader aria2c --downloader-args "aria2c:-x4 -k2m"'},
+               ]}
+        with mock.patch.object(config, "save") as save_mock:
+            app = self.gui.App(root, tools=self.TOOLS_ALL, cfg=cfg)
+        save_mock.assert_not_called()
+        self.addCleanup(root.destroy)
+        if links:
+            app.var_links.set(links)
         app.root.update()
-        self.assertEqual(app.log_sb_y.winfo_manager(), "grid")  # 超過 → 顯示
+        return app
+
+    # ---------------- 參數管理
+
+    def test_option_toggle_apply_and_cancel(self):
+        app = self.make_app()
+        app._toggle_option(1)                     # 套用「最佳視訊和音訊」
+        self.assertEqual(app.var_args.get(), "bestvideo+bestaudio/best")
+        self.assertTrue(app._is_option_on(app.cfg["options"][1]))
+        app._toggle_option(1)                     # 再點一次 → 取消套用
+        self.assertEqual(app.var_args.get(), "")
+        self.assertFalse(app._is_option_on(app.cfg["options"][1]))
+
+    def test_option_toggle_switches_to_most_specific(self):
+        app = self.make_app()
+        app._toggle_option(2)                     # 先套用加速版（較長、較具體）
+        self.assertIn("--downloader-args", app.var_args.get())
+        app._toggle_option(1)                     # 改點一般版 → 先移長再套短
+        self.assertEqual(app.var_args.get(), "bestvideo+bestaudio/best")
+        self.assertFalse(app._is_option_on(app.cfg["options"][2]))
+        self.assertTrue(app._is_option_on(app.cfg["options"][1]))
+
+    def test_option_engine_gate(self):
+        """引擎專用參數：别的引擎下點擊 → 擋下並提示；對的引擎下才可套用。"""
+        app = self.make_app(options=[
+            {"name": "aria2c 專用", "args": "-x4 -k2m", "engine": "aria2c"}])
+        app._toggle_option(0)                     # 目前是 yt-dlp 引擎 → 擋下
+        self.assertEqual(app.var_args.get(), "")
+        self.assertIn("專用", app.var_opt_hint.get())
+        self.assertFalse(app._is_option_on(app.cfg["options"][0]))
+        app.var_engine.set(config.ENGINE_ARIA2)  # 切到 aria2c → 可以套用
+        app._toggle_option(0)
+        self.assertEqual(app.var_args.get(), "-x4 -k2m")
+        self.assertTrue(app._is_option_on(app.cfg["options"][0]))
+
+    def test_option_engine_saved_and_reshown(self):
+        """新增時選引擎 → 存進選項；編輯時下拉還原成該引擎。"""
+        app = self.make_app()
+        app.var_opt_name.set("專用參數")
+        app.var_opt_args.set("-x4")
+        app.var_opt_engine.set("aria2c")
+        app.on_option_add()
+        self.assertEqual(app.cfg["options"][-1]["engine"], "aria2c")
+        app.tree_options.selection_set(app.tree_options.get_children()[-1])
+        app.on_option_edit()
+        self.assertEqual(app.var_opt_engine.get(), "aria2c")
+
+    def test_option_with_format_replaces_f(self):
+        app = self.make_app()
+        app.var_args.set("-f 18 --write-thumbnail")
+        app._toggle_option(0)                     # 「僅最佳音訊」自帶 -f
+        self.assertEqual(app.var_args.get(), "-f bestaudio --write-thumbnail")
+
+    def test_option_add_after_edit_no_duplicate(self):
+        """編輯載入後沒改內容直接按「新增」→ 不產生重複項，留在編輯模式提示。"""
+        app = self.make_app()
+        app.tree_options.selection_set(app.tree_options.get_children()[0])
+        app.on_option_edit()
+        n = len(app.cfg["options"])
+        app.on_option_add()
+        self.assertEqual(len(app.cfg["options"]), n)          # 沒有多出相同項
+        self.assertIn("相同", app.var_opt_hint.get())
+        self.assertEqual(app.btn_opt_edit.cget("text"), "儲存")  # 仍留編輯模式
+        # 改了名稱再新增 → 可以
+        app.var_opt_name.set("新項目")
+        app.on_option_add()
+        self.assertEqual(app.cfg["options"][-1],
+                         {"name": "新項目", "args": "-f bestaudio", "engine": ""})
+        self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")   # 已離開編輯模式
+
+    def test_option_save_blocks_duplicate(self):
+        """儲存時改成跟其他項完全一樣（名稱+參數）→ 擋下；原樣不變的儲存不擋。"""
+        app = self.make_app()
+        app.tree_options.selection_set(app.tree_options.get_children()[0])
+        app.on_option_edit()
+        app.var_opt_name.set("最佳視訊和音訊")
+        app.var_opt_args.set("bestvideo+bestaudio/best")     # 與項目 1 完全相同
+        app.on_option_edit()                                  # 這次是「儲存」
+        self.assertIn("相同", app.var_opt_hint.get())
+        self.assertEqual(app.cfg["options"][0]["name"], "僅最佳音訊")   # 沒被改掉
+        self.assertEqual(app.cfg["options"][0]["args"], "-f bestaudio")
+        # 原樣儲存（內容沒變）→ 不擋（乾淨情境驗：載入後直接按「儲存」）
+        app2 = self.make_app()
+        app2.tree_options.selection_set(app2.tree_options.get_children()[0])
+        app2.on_option_edit()                                  # 載入項目 0
+        app2.on_option_edit()                                  # 原樣按「儲存」
+        self.assertIn("已儲存", app2.var_opt_hint.get())
+        self.assertEqual(app2.cfg["options"][0],
+                         {"name": "僅最佳音訊", "args": "-f bestaudio", "engine": ""})
+
+    def test_default_outdir_button(self):
+        """「預設」按鈕：一按就填成 Downloads 並存回，狀態列回報；再按一次冪等。"""
+        app = self.make_app()
+        default = os.path.join(os.path.expanduser("~"), "Downloads")
+        self.assertIsNotNone(app.btn_default_outdir)
+        app.var_outdir.set("D:\\舊的")
+        app.cfg["output_dir"] = "D:\\舊的"
+        app.on_fill_default_outdir()
+        self.assertEqual(app.var_outdir.get(), default)     # 欄位填入預設路徑
+        self.assertEqual(app.cfg["output_dir"], default)   # 且直接存回
+        self.assertIn("已儲存", app.var_status.get())
+        self.assertIn(default, app.var_status.get())
+        app.on_fill_default_outdir()                       # 再按一次：不重複寫檔、狀態照舊
+        self.assertEqual(app.cfg["output_dir"], default)
+
+    def test_output_dir_save_button_semantics(self):
+        """位置欄：未設定就空著（不自動填預設路徑）；「儲存」按鈕 / Enter 才確認；
+        相對名稱擋下；清空＋儲存＝回未設定。"""
+        app = self.make_app()
+        default = os.path.join(os.path.expanduser("~"), "Downloads")
+        self.assertEqual(app.var_outdir.get(), "")      # 不自動填預設路徑
+        self.assertEqual(config.parse_output_dir(app.cfg.get("output_dir") or ""),
+                         "")                            # 空未設定：不再 fallback
+        self.assertIsNotNone(app.btn_save_outdir)          # 有儲存按鈕
+        self.assertTrue(app.ent_outdir.bind("<Return>"))  # Enter 同效
+        self.assertFalse(app.ent_outdir.bind("<FocusOut>"))   # 焦點離開不自動動作
+        # 絕對路徑 + 儲存 → 存回，狀態列回報實際生效位置
+        app.var_outdir.set("D:\\自訂下載")
+        app.on_save_path()
+        self.assertEqual(app.cfg["output_dir"], "D:\\自訂下載")
+        self.assertIn("已儲存", app.var_status.get())
+        self.assertIn("D:\\自訂下載", app.var_status.get())
+        # 相對名稱 → 擋下：cfg 不動、欄位不動、狀態列提示
+        app.var_outdir.set("R")
+        app.on_save_path()
+        self.assertEqual(app.cfg["output_dir"], "D:\\自訂下載")
+        self.assertEqual(app.var_outdir.get(), "R")         # 使用者的輸入留著可以改
+        self.assertIn("不是絕對路徑", app.var_status.get())
+        # 清空 + 儲存 → 回未設定（下載前會被提示設定）
+        app.var_outdir.set("")
+        app.on_save_path()
+        self.assertEqual(app.cfg["output_dir"], "")
+        self.assertIn("未設定", app.var_status.get())
+        self.assertEqual(app.var_outdir.get(), "")         # 不自動跳出路徑
+        # 下載 / 關窗時欄位内容仍會同步存（不怕忘記按儲存）
+        app.var_outdir.set("E:\\dl")
+        app.save_path()
+        self.assertEqual(app.cfg["output_dir"], "E:\\dl")
+
+    def test_download_blocked_on_invalid_outdir_field(self):
+        """位置欄有字但不是絕對路徑 → 下載/開啟擋下提示，不靜默用营幕後的舊位置。"""
+        app = self.make_app(links="https://a.com/1")
+        app.var_outdir.set("D:\\dl")
+        app.on_save_path()                          # 先存一個合法位置
+        self.assertEqual(app.cfg["output_dir"], "D:\\dl")
+        app.var_outdir.set("R")                     # 欄位改成相對路徑
+        with mock.patch.object(runner, "DownloadJob") as job_cls:
+            app.on_download()
+            job_cls.assert_not_called()
+        self.assertIn("不是絕對路徑", app.var_status.get())
+        self.assertEqual(app.cfg["output_dir"], "D:\\dl")    # cfg 不被蓋
+        app.on_open_folder()
+        self.assertIn("不是絕對路徑", app.var_status.get())
+
+    def test_list_discarded_when_second_link_appended(self):
+        """載入等待期間多貼一個連結 → 收尾門檻（single_link）攔下，結果丟棄。"""
+        app = self.make_app(links="https://a.com/1")
+        url = "https://a.com/1"
+        out = (_ljust_row((9, 6, 12), ("ID", "EXT", "RESOLUTION")) + "\n"
+               + "─" * 40 + "\n"
+               + _ljust_row((9, 6, 12), ("18", "mp4", "640x360")) + "\n")
+        app.fmt_source = url
+        app.var_links.set(url + " https://b.com/2")     # 等待期間多貼一個
+        app._finish_list_ytdlp(url, True, 0, out, "", False)
+        self.assertEqual(app.fmt_items, [])            # 來源變了 → 丟棄
+        self.assertNotIn("共", app.var_fmt_status.get())
+
+    def test_bad_outdir_no_popup_status_and_log(self):
+        """下載位置建不出來（如 H:\\不存在的路徑）→ 不彈窗：狀態列紅字 + 日誌詳細資訊。"""
+        tmp = tempfile.mkdtemp(prefix="md-baddir-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        blocker = os.path.join(tmp, "f.txt")
+        with open(blocker, "w", encoding="utf-8") as f:     # 檔案卡在中間 → makedirs 必敗
+            f.write("x")
+        bad = blocker + "\\sub"
+        app = self.make_app(links="https://a.com/1")
+        app.var_outdir.set(bad)                       # 同步顯示與 cfg（模擬使用者輸入後確認）
+        app.cfg["output_dir"] = bad
+        with mock.patch.object(runner, "DownloadJob") as job_cls:
+            app.on_download()
+            job_cls.assert_not_called()              # 沒啟動下載（gui 已無 messagebox 可彈）
+        self.assertIn("無法建立下載資料夾", app.var_status.get())
+        self.assertIsNone(app.job)
+        self.assertIn("無法建立下載資料夾", app.txt_log.get("1.0", "end"))
+        self.assertIn(bad, app.txt_log.get("1.0", "end"))   # 日誌有完整路徑
+        # 開啟資料夾同樣只提示不彈窗
+        app.on_open_folder()
+        self.assertIn("無法開啟資料夾", app.var_status.get())
+        self.assertIn("無法開啟資料夾", app.txt_log.get("1.0", "end"))
+
+    def test_option_edit_becomes_save_and_updates(self):
+        """「編輯」載入選中列後變「儲存」；再按一次存回。沒選取 → 左側提示不彈窗。"""
+        app = self.make_app()
+        app.tree_options.selection_set(app.tree_options.get_children()[0])
+        app.on_option_edit()                     # 載入 → 按鈕變「儲存」
+        self.assertEqual(app.opt_editing, 0)
+        self.assertEqual(app.btn_opt_edit.cget("text"), "儲存")
+        self.assertEqual(app.var_opt_args.get(), "-f bestaudio")
+        app.var_opt_name.set("改名")
+        app.var_opt_args.set("-f 140")
+        app.on_option_edit()                     # 編輯中 → 這次是「儲存」
+        self.assertEqual(app.cfg["options"][0],
+                         {"name": "改名", "args": "-f 140", "engine": ""})
+        self.assertEqual(app.btn_opt_edit.cget("text"), "編輯")
+        self.assertIsNone(app.opt_editing)
+        self.assertEqual(app.var_opt_name.get(), "")     # 存完清空
+        self.assertIn("已儲存", app.var_opt_hint.get())
+        # 沒選取時按「編輯」→ 左側文字提示，不彈窗
+        app.tree_options.selection_remove(*app.tree_options.selection())
+        app.on_option_edit()
+        self.assertIn("選擇要編輯", app.var_opt_hint.get())
+
+    def test_option_add_edit_delete(self):
+        app = self.make_app()
+        app.var_opt_name.set("自訂")
+        app.var_opt_args.set("-f 22")
+        app.on_option_add()                     # 新增：一律加新項目並清空
+        self.assertEqual(app.cfg["options"][-1],
+                         {"name": "自訂", "args": "-f 22", "engine": ""})
+        self.assertEqual(app.var_opt_name.get(), "")
+        self.assertEqual(app.var_opt_args.get(), "")
+        self.assertIn("已新增", app.var_opt_hint.get())
+        # 空欄位新增 → 左側提示（不彈窗）
+        app.on_option_add()
+        self.assertIn("名稱與參數", app.var_opt_hint.get())
+        self.assertEqual(len(app.cfg["options"]), 4)
+        # 刪除：免彈窗，第一次提示、同一列再按一次才刪
+        app.tree_options.selection_set(app.tree_options.get_children()[3])
+        app.on_option_delete()
+        self.assertEqual(len(app.cfg["options"]), 4)      # 尚未刪除
+        self.assertIn("再按一次", app.var_opt_hint.get())
+        app.on_option_delete()
+        self.assertEqual(len(app.cfg["options"]), 3)
+        self.assertIn("已刪除", app.var_opt_hint.get())
+
+    # ---------------- 格式選取
+
+    @staticmethod
+    def _load_fake_formats(app):
+        items = [parsing.FormatItem("18", ["18", "mp4", "640x360"], 0),
+                 parsing.FormatItem("137", ["137", "mp4", "1280x720"], 1),
+                 parsing.FormatItem("160", ["160", "mp4", "256x144"], 1),
+                 parsing.FormatItem("140", ["140", "m4a", "audio only"], 2)]
+        app._fmt_setup_columns(["ID", "EXT", "RESOLUTION"])
+        app.tree_formats.delete(*app.tree_formats.get_children())
+        for i, it in enumerate(items):
+            app.tree_formats.insert("", "end", iid=str(i), values=it.cells)
+        app.fmt_items = items
+        app.fmt_codes = set()
+        app.fmt_magnet = False
+        app.fmt_source = app.first_link()
+
+    def test_format_toggle_video_plus_audio(self):
+        app = self.make_app(links="https://a.com/1")
+        self._load_fake_formats(app)
+        app._toggle_format(1)                     # 純視訊 137
+        self.assertEqual(app.var_args.get(), "-f 137")
+        app._toggle_format(3)                     # 純音訊 140 → 疊加
+        self.assertEqual(app.var_args.get(), "-f 137+140")
+        app._toggle_format(2)                     # 同類切換 160
+        self.assertEqual(app.var_args.get(), "-f 160+140")
+        app._toggle_format(0)                     # 影音合一 → 單選
+        self.assertEqual(app.var_args.get(), "-f 18")
+        app._toggle_format(0)                     # 再點 → 取消
+        self.assertEqual(app.var_args.get(), "")
+
+    def test_args_edit_syncs_format_highlight(self):
+        app = self.make_app(links="https://a.com/1")
+        self._load_fake_formats(app)
+        app.var_args.set("-f 137+140 --write-subs")   # 手改參數列 → 高亮同步
+        self.assertEqual(app.fmt_codes, {"137", "140"})
+        self.assertEqual(len(app.tree_formats.selection()), 2)
+
+    def test_links_change_resets_formats(self):
+        app = self.make_app(links="https://a.com/1")
+        self._load_fake_formats(app)
+        app._set_args("-f 137 --select-file=1,3")
+        app.var_links.set("https://b.com/2")           # 來源變了（write 回呼同步觸發）
+        self.assertEqual(app.fmt_items, [])
+        self.assertEqual(parsing.ArgsText.get_select_file(app.var_args.get()), "")
+
+    # ---------------- 連結框：單行 / 清單檔模式
+
+    def test_links_box_reads_list_file(self):
+        """輸入清單檔路徑 → 下載讀檔內容；清單功能（格式/磁力）停用。"""
+        tmp = tempfile.mkdtemp(prefix="md-links-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        p = os.path.join(tmp, "list.txt")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("# 註解\r\nhttps://a.com/1\r\n"
+                    "magnet:?xt=urn:btih:" + "0" * 40 + "\r\n")
+        app = self.make_app(links=p)
+        self.assertEqual(app.urls(), ["https://a.com/1",
+                                      "magnet:?xt=urn:btih:" + "0" * 40])
+        with mock.patch.object(app, "_load_formats_ytdlp") as lf:
+            app.on_load_list()
+            lf.assert_not_called()
+        self.assertIn("不可列出格式", app.var_fmt_status.get())
+
+    def test_load_list_gates(self):
+        """只有單行直接輸入恰好一個連結才能列格式：空 / 多連結 / 多行 → 提示不彈窗。"""
+        app = self.make_app()
+        app.on_load_list()
+        self.assertEqual(app.var_fmt_status.get(), "請先輸入連結")
+        app.var_links.set("https://a.com/1 https://b.com/2")   # 多連結 → 擋
+        app.on_load_list()
+        self.assertIn("多個連結", app.var_fmt_status.get())
+        app.var_links.set("https://a.com/1\r\nhttps://b.com/2")  # 多行貼上 → 擋
+        app.on_load_list()
+        self.assertIn("多行內容", app.var_fmt_status.get())
+        app.var_links.set("https://a.com/1")        # 單一直接連結 → 放行
+        with mock.patch.object(app, "_load_formats_ytdlp") as lf:
+            app.on_load_list()
+            lf.assert_called_once_with("https://a.com/1")
+        # aria2c 引擎：單一磁力 → 走磁力流程；非磁力 → 提示需要 yt-dlp
+        app2 = self.make_app(engine="aria2c",
+                             links="magnet:?xt=urn:btih:" + "0" * 40)
+        with mock.patch.object(app2, "_load_magnet") as lm:
+            app2.on_load_list()
+            lm.assert_called_once_with("magnet:?xt=urn:btih:" + "0" * 40)
+        app2.var_links.set("https://x.com/1")
+        app2.on_load_list()
+        self.assertEqual(app2.var_fmt_status.get(), "需要 yt-dlp（格式列表）")
+
+    def test_links_path_cleanup_variants(self):
+        """清單檔路徑容錯：原樣 / 引號包住 / 多層引號+雙反斜線 / 正斜線，全部等價。"""
+        tmp = tempfile.mkdtemp(prefix="md-links2-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        p = os.path.join(tmp, "list.txt")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("https://a.com/1\r\n")
+        variants = [
+            p,                                              # 原樣（反斜線）
+            '"' + p + '"',                                # 雙引號包住
+            '"""' + p.replace("\\", "\\\\") + '"""',     # 三層引號 + 雙反斜線（轉義貼上）
+            '"' + p.replace("\\", "/") + '"',              # 正斜線 + 引號
+            '\u201c' + p + '\u201d',                      # 智慧引號
+        ]
+        app = self.make_app()
+        for v in variants:
+            app.var_links.set(v)
+            self.assertEqual(app.urls(), ["https://a.com/1"], repr(v))
+            self.assertEqual(os.path.normpath(app.links_file()), p, repr(v))
+            app.on_load_list()                          # 檔案模式一律擋清單功能
+            self.assertIn("清單檔模式", app.var_fmt_status.get())
+        # 整段被引號包住的連結 → 剝引號後照常解析
+        app.var_links.set('"https://a.com/1"')
+        self.assertEqual(app.urls(), ["https://a.com/1"])
+
+    def test_path_candidates_preserves_raw_and_unc(self):
+        """候選序列：原樣在最前（UNC 不被誤改）、反轉義版在後。"""
+        c = self.gui.App._path_candidates('"""C:\\\\user\\\\t.txt"""')
+        self.assertEqual(c[0], '"""C:\\\\user\\\\t.txt"""')   # 原樣（雙反斜線保留）
+        self.assertIn('C:\\user\\t.txt', c)                # 反轉義後命中
+        # UNC 開頭：原樣保留在候選裡（不被替換成單斜線）
+        self.assertIn('\\\\server\\share\\t.txt',
+                      self.gui.App._path_candidates('\\\\server\\share\\t.txt'))
+
+    # ---------------- 磁力清單
+
+    def test_engine_switch_never_auto_fetches(self):
+        """切引擎不自動抓清單（要列什麼一律手按「載入清單」），狀態不被覆寫。"""
+        # 單一磁力：切到 aria2c 只換欄位，不發抓取
+        app = self.make_app(engine="ytdlp",
+                            links="magnet:?xt=urn:btih:" + "0" * 40)
+        with mock.patch.object(app, "_load_magnet") as lm, \
+             mock.patch.object(app, "_load_formats_ytdlp") as lf:
+            app.rb_aria2c.invoke()
+            lm.assert_not_called()
+            lf.assert_not_called()
+        self.assertEqual(app.cfg["engine"], "aria2c")
+        self.assertEqual(app.var_fmt_status.get(), "尚未載入")
+        heads = [app.tree_formats.heading(c, "text")
+                 for c in app.tree_formats["columns"]]
+        self.assertEqual(heads, ["檔案", "大小"])          # 欄位仍跟引擎走
+        # 切回 yt-dlp 同樣不發抓取
+        with mock.patch.object(app, "_load_magnet") as lm, \
+             mock.patch.object(app, "_load_formats_ytdlp") as lf:
+            app.rb_ytdlp.invoke()
+            lm.assert_not_called()
+            lf.assert_not_called()
+        # 一般連結 / 清單檔模式：切到 aria2c 也不動作
+        app2 = self.make_app(engine="ytdlp", links="https://a.com/1")
+        with mock.patch.object(app2, "_load_magnet") as lm2, \
+             mock.patch.object(app2, "_load_formats_ytdlp") as lf2:
+            app2.rb_aria2c.invoke()
+            lm2.assert_not_called()
+            lf2.assert_not_called()
+        self.assertEqual(app2.var_fmt_status.get(), "尚未載入")
+        tmp = tempfile.mkdtemp(prefix="md-links3-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        p = os.path.join(tmp, "list.txt")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("magnet:?xt=urn:btih:" + "0" * 40 + "\r\n")
+        app3 = self.make_app(engine="ytdlp", links=p)
+        with mock.patch.object(app3, "_load_magnet") as lm3:
+            app3.rb_aria2c.invoke()
+            lm3.assert_not_called()
+        self.assertEqual(app3.var_fmt_status.get(), "尚未載入")
+
+    def test_columns_locked_no_drag_or_resize(self):
+        """欄位鎖定：表頭不能拖曳調換順序、分隔線不能拖曳改欄寬；資料列不攔。"""
+        app = self.make_app()
+        for tree in (app.tree_formats, app.tree_options):
+            self.assertTrue(tree.bind("<Button-1>"))       # 兩張表都綁了
+        ev = mock.Mock()
+        ev.widget = app.tree_formats
+        with mock.patch.object(app.tree_formats, "identify_region",
+                               return_value="heading"):
+            self.assertEqual(app._lock_columns(ev), "break")
+        with mock.patch.object(app.tree_formats, "identify_region",
+                               return_value="separator"):
+            self.assertEqual(app._lock_columns(ev), "break")   # 分隔線：不能拖寬
+        with mock.patch.object(app.tree_formats, "identify_region",
+                               return_value="cell"):
+            self.assertIsNone(app._lock_columns(ev))       # 列區域不攔
+        for tree in (app.tree_formats, app.tree_options):   # 懸浮游標也攔
+            self.assertTrue(tree.bind("<Motion>"))
+        with mock.patch.object(app.tree_formats, "identify_region",
+                               return_value="separator"):
+            self.assertEqual(app._lock_columns_motion(ev), "break")
+        with mock.patch.object(app.tree_formats, "identify_region",
+                               return_value="cell"):
+            self.assertIsNone(app._lock_columns_motion(ev))
+
+    def test_more_info_left_others_center(self):
+        """對齊規則：MORE INFO 靠左（表頭同步），其餘欄位置中（含磁力欄位）。"""
+        app = self.make_app(links="https://a.com/1")
+        app._fmt_setup_columns(["ID", "EXT", "MORE INFO"])
+        col = lambda c, opt: str(app.tree_formats.column(c, opt))   # Tk 9 回傳 Tcl 物件
+        head = lambda c: str(app.tree_formats.heading(c, "anchor"))
+        self.assertEqual(col("c0", "anchor"), "center")
+        self.assertEqual(col("c1", "anchor"), "center")
+        self.assertEqual(col("c2", "anchor"), "w")
+        self.assertEqual(head("c0"), "center")
+        self.assertEqual(head("c2"), "w")
+        # 磁力欄位也置中
+        app._fmt_setup_columns(["檔案", "大小"], stretch_first=True)
+        self.assertEqual(col("c0", "anchor"), "center")
+        self.assertEqual(col("c1", "anchor"), "center")
+        self.assertEqual(head("c1"), "center")
+
+    def test_columns_autofit_to_widest_row(self):
+        """欄寬 = max(表頭, 所有資料列) 的文字寬（顯示的最大那行為主），有下限防塌陷。"""
+        app = self.make_app(links="https://a.com/1")
+        app._fmt_setup_columns(["ID", "EXT"])
+        app.tree_formats.delete(*app.tree_formats.get_children())
+        app.tree_formats.insert("", "end", values=["18", "mp4"])
+        longv = "很長的欄位內容" * 8
+        app.tree_formats.insert("", "end", values=["137", longv])
+        app._autofit_columns(app.tree_formats)
+        f, pad, floor = app._ui_font, self.gui.COL_PAD, self.gui.COL_MIN
+        self.assertEqual(app.tree_formats.column("c0", "width"),
+                         max(max(f.measure("ID"), f.measure("18"),
+                                 f.measure("137")) + pad, floor))
+        self.assertEqual(app.tree_formats.column("c1", "width"),
+                         f.measure(longv) + pad)          # 最寬那行決定
+        # 清空後重設 → 縮回表頭寬（下限）；minwidth 同步鎖住（stretch 欄不會被壓扁）
+        app.tree_formats.delete(*app.tree_formats.get_children())
+        app._autofit_columns(app.tree_formats)
+        self.assertEqual(app.tree_formats.column("c0", "width"),
+                         max(f.measure("ID") + pad, floor))
+        for c in app.tree_formats["columns"]:
+            w = app.tree_formats.column(c, "width")
+            self.assertEqual(app.tree_formats.column(c, "minwidth"), w)   # 防 Tk 壓縮截斷
+
+    def test_horizontal_scrollbars_attached(self):
+        """兩張表都接了底部水平捲軸；內容沒超過可視範圍時自動隱藏。"""
+        app = self.make_app()
+        for tree, sb in ((app.tree_formats, app.fmt_sb_x),
+                         (app.tree_options, app.opt_sb_x)):
+            self.assertEqual(sb.winfo_manager(), "grid")     # 初始已排版
+            script = tree.cget("xscrollcommand")   # attach_scroll 接上的回呼
+            self.assertTrue(script)
+            app.root.tk.call(script, 0.0, 1.0)      # 內容沒超過可視範圍
+            self.assertEqual(sb.winfo_manager(), "")   # withdrawn 未映射 → 隱藏
+
+    def test_fmt_headers_saved_and_used_as_default(self):
+        """yt-dlp 實際表頭（含 CH / PROTO 等多出的欄）記進 config，
+        之後啟動 / 切引擎的預設欄位就是它，不再是寫死的後備清單。"""
+        # 無紀錄：後備欄位
+        app = self.make_app(links="https://a.com/1")
+        heads = [app.tree_formats.heading(c, "text")
+                 for c in app.tree_formats["columns"]]
+        self.assertEqual(heads, self.gui.FMT_HEADERS)
+        # 載入成功 → 記住實際表頭（樣本需像真 -F 一樣靠 padding 對齊欄位）
+        url = "https://a.com/1"
+        W = (9, 6, 12, 5, 4, 8, 10, 9, 8, 14)
+        names = ("ID", "EXT", "RESOLUTION", "FPS", "CH", "TBR",
+                 "VCODEC", "ACODEC", "PROTO", "MORE INFO")
+        out = (_ljust_row(W, names) + "\n" + "─" * 60 + "\n"
+               + _ljust_row(W, ("18", "mp4", "640x360", "24", "2", "500k",
+                                "avc1", "mp4a", "https", "medium")) + "\n")
+        app.fmt_source = url
+        app._finish_list_ytdlp(url, True, 0, out, "", False)
+        self.assertEqual(app.cfg["fmt_headers"],
+                         ["ID", "EXT", "RESOLUTION", "FPS", "CH", "TBR",
+                          "VCODEC", "ACODEC", "PROTO", "MORE INFO"])
+        heads = [app.tree_formats.heading(c, "text")
+                 for c in app.tree_formats["columns"]]
+        self.assertEqual(heads, app.cfg["fmt_headers"])
+        # 換新 app（模擬下次啟動）：預設欄位 = 紀錄的表頭
+        app2 = self.make_app(engine="ytdlp", links="https://b.com/2")
+        app2.cfg["fmt_headers"] = app.cfg["fmt_headers"]   # 模擬從 config 讀入
+        app2._fmt_columns_for_engine()
+        heads = [app2.tree_formats.heading(c, "text")
+                 for c in app2.tree_formats["columns"]]
+        self.assertEqual(heads, app.cfg["fmt_headers"])
+        self.assertNotEqual(heads, self.gui.FMT_HEADERS)     # 不是後備清單
+        # 切到 aria2c 再切回：仍是紀錄的表頭
+        app2.rb_aria2c.invoke()
+        app2.rb_ytdlp.invoke()
+        heads = [app2.tree_formats.heading(c, "text")
+                 for c in app2.tree_formats["columns"]]
+        self.assertEqual(heads, app.cfg["fmt_headers"])
+
+    def test_format_columns_follow_engine(self):
+        """欄位跟引擎走：aria2c → 檔案/大小（含欄寬）、yt-dlp → 九欄格式表。
+        啟動、引擎切換、連結變更三條路都依引擎設定。"""
+        magnet_url = "magnet:?xt=urn:btih:" + "0" * 40
+        app = self.make_app(engine="aria2c", links=magnet_url)
+        heads = [app.tree_formats.heading(c, "text")
+                 for c in app.tree_formats["columns"]]
+        self.assertEqual(heads, ["檔案", "大小"])          # 啟動即依引擎
+        exp_c0 = max(app._ui_font.measure("檔案") + self.gui.COL_PAD,
+                     self.gui.COL_MIN)              # 空表：欄寬 = 表頭寬（有下限）
+        self.assertEqual(app.tree_formats.column("c0", "width"), exp_c0)
+        # 塞資料模擬磁力清單，切回 yt-dlp → 清空、還原九欄（不自動載入）
+        app.tree_formats.insert("", "end", iid="0", values=["a.mkv", "1 KiB"])
+        app.fmt_magnet = True
+        app.fmt_items = [parsing.FormatItem("1", ["a.mkv", "1 KiB"], -1)]
+        with mock.patch.object(app, "_load_formats_ytdlp") as lf:
+            app.rb_ytdlp.invoke()
+            lf.assert_not_called()
+        heads = [app.tree_formats.heading(c, "text")
+                 for c in app.tree_formats["columns"]]
+        self.assertEqual(heads, self.gui.FMT_HEADERS)
+        self.assertEqual(len(app.tree_formats.get_children()), 0)
+        self.assertEqual(app.var_fmt_status.get(), "尚未載入")
+        self.assertFalse(app.fmt_magnet)
+        # 再切到 aria2c：欄位變檔案/大小，但磁力連結在也不自動抓（手按才載）
+        with mock.patch.object(app, "_load_magnet") as lm:
+            app.rb_aria2c.invoke()
+            lm.assert_not_called()
+        heads = [app.tree_formats.heading(c, "text")
+                 for c in app.tree_formats["columns"]]
+        self.assertEqual(heads, ["檔案", "大小"])
+        self.assertEqual(app.tree_formats.column("c0", "width"), exp_c0)   # 重設後同樣自動調整
+        # 連結變更 → 重置，欄位仍依引擎（此時 aria2c → 檔案/大小）
+        app.var_links.set("https://b.com/2")
+        heads = [app.tree_formats.heading(c, "text")
+                 for c in app.tree_formats["columns"]]
+        self.assertEqual(heads, ["檔案", "大小"])
+        # ytdlp 引擎下連結變更 → 九欄（同一條重置路徑反向驗）
+        app2 = self.make_app(engine="ytdlp", links="https://a.com/1")
+        app2._fmt_setup_columns(["檔案", "大小"], stretch_first=True)
+        app2.var_links.set("https://b.com/2")
+        heads = [app2.tree_formats.heading(c, "text")
+                 for c in app2.tree_formats["columns"]]
+        self.assertEqual(heads, self.gui.FMT_HEADERS)
+
+    def test_magnet_finish_populates_and_select_file(self):
+        h = "5e" * 20
+        url = "magnet:?xt=urn:btih:" + h.upper()
+        info = bd([("name", bs("root")),
+                   ("files", bl([bd([("length", bi(100)),
+                                      ("path", bl([bs("root"), bs("a.mkv")]))]),
+                                  bd([("length", bi(200)),
+                                      ("path", bl([bs("root"), bs("pad.bin")])),
+                                      ("attr", bs("p"))])]))])
+        ti = magnet.torrent_info(bd([("info", info)]))
+        app = self.make_app(engine="aria2c", links=url)
+        app._set_args("--select-file=1,2")            # 上份清單的殘留選取
+        app.fmt_source = url                           # _load_magnet 的紀錄
+        app._finish_list_magnet(url, ti, False, 0, "")
+        self.assertTrue(app.fmt_magnet)
+        self.assertEqual(len(app.fmt_items), 1)         # 佔位檔隱藏
+        self.assertEqual(app.fmt_items[0].code, "1")
+        rows = app.tree_formats.set(app.tree_formats.get_children()[0])
+        self.assertEqual(rows["c0"], "a.mkv")
+        self.assertIn("共 1 個檔案", app.var_fmt_status.get())
+        self.assertEqual(parsing.ArgsText.get_select_file(app.var_args.get()), "")
+        app._toggle_format(0)                            # 純開關 → 寫 --select-file
+        self.assertEqual(parsing.ArgsText.get_select_file(app.var_args.get()), "1")
+
+    # ---------------- 下載執行
+
+    def test_download_blocked_when_outdir_unset(self):
+        """位置未設定 → 不下載：狀態列提示（不彈窗），没有隱含 fallback。"""
+        app = self.make_app(links="https://a.com/1")
+        self.assertEqual(app.var_outdir.get(), "")
+        with mock.patch.object(runner, "DownloadJob") as job_cls:
+            app.on_download()
+            job_cls.assert_not_called()              # 沒啟動下載
+        self.assertIn("位置未設定", app.var_status.get())
+        self.assertIsNone(app.job)
+        # 開啟資料夾同樣提示
+        app.on_open_folder()
+        self.assertIn("位置未設定", app.var_status.get())
+        # 按了「預設」之後就能下載
+        app.on_fill_default_outdir()
+
+        class FakeJob:
+            def __init__(self, argv):
+                self.queue = queue_mod.Queue()
+                self.queue.put(("done", 0))
+
+            def start(self):
+                return True
+
+            def cancel(self):
+                pass
+
+        with mock.patch.object(runner, "DownloadJob", FakeJob):
+            app.on_download()
+            # fake job 的 done 事件會被同步收掉 → 「下載完成」證明真的啟動了
+            self.assertEqual(app.var_status.get(), "下載完成")
+            self.assertIsNone(app.job)
+
+    def test_download_two_press_confirm(self):
+        """確認類情境免彈窗：第一次按「下載」只提示，第二次才真的下載。"""
+        class FakeJob:
+            def __init__(self, argv):
+                self.queue = queue_mod.Queue()
+                self.queue.put(("done", 0))
+
+            def start(self):
+                return True
+
+            def cancel(self):
+                pass
+
+        out_tmp = tempfile.mkdtemp(prefix="md-out-")
+        self.addCleanup(shutil.rmtree, out_tmp, ignore_errors=True)
+        # 情境 1：缺 ffmpeg 仍要合併（-f 含 +）
+        app = self.make_app(links="https://a.com/1")   # TOOLS_ALL 的 ffmpeg = None
+        app.var_outdir.set(out_tmp)
+        app.var_args.set("-f worstvideo+worstaudio")
+        with mock.patch.object(runner, "DownloadJob", FakeJob):
+            app.on_download()                          # 第一次：只提示
+            self.assertIn("ffmpeg", app.var_status.get())
+            self.assertIsNone(app.job)
+            app.on_download()                          # 第二次：真的下載
+            self.assertEqual(app.var_status.get(), "下載完成")
+            self.assertIsNone(app._dl_confirm)         # 確認狀態已清
+        # 情境 2：多磁力 + --select-file（全域選項）
+        m1 = "magnet:?xt=urn:btih:" + "0" * 40
+        m2 = "magnet:?xt=urn:btih:" + "1" * 40
+        app2 = self.make_app(engine="aria2c", links=m1 + " " + m2)
+        app2.var_outdir.set(out_tmp)
+        app2.var_args.set("--select-file=1")
+        with mock.patch.object(runner, "DownloadJob", FakeJob):
+            app2.on_download()
+            self.assertIn("--select-file", app2.var_status.get())
+            self.assertIsNone(app2.job)
+            app2.on_download()
+            self.assertEqual(app2.var_status.get(), "下載完成")
+
+    def test_download_flow_with_fake_job(self):
+        class FakeJob:
+            argvs = []
+
+            def __init__(self, argv):
+                self.argv = argv
+                self.queue = queue_mod.Queue()
+                self.queue.put(("line", "hello"))
+                self.queue.put(("status", "42%"))
+                self.queue.put(("done", 0))
+                FakeJob.argvs.append(argv)
+
+            def start(self):
+                return True
+
+            def cancel(self):
+                pass
+
+        app = self.make_app(links="https://a.com/1")
+        out_tmp = tempfile.mkdtemp(prefix="md-out-")
+        self.addCleanup(shutil.rmtree, out_tmp, ignore_errors=True)
+        app.var_outdir.set(out_tmp)                    # 位置必須明確設定才會下載
+        with mock.patch.object(runner, "DownloadJob", FakeJob):
+            app.on_download()
+        # 事件全部消化：日誌、狀態、收尾
+        self.assertIsNone(app.job)
+        self.assertEqual(app.var_status.get(), "下載完成")
+        self.assertEqual(app.btn_download.cget("text"), "下載")
+        self.assertIn("hello", app.txt_log.get("1.0", "end"))
+        argv = FakeJob.argvs[-1]
+        self.assertEqual(argv[0], "C:/x/yt-dlp.exe")
+        self.assertIn("--batch-file", argv)
+        self.assertFalse(os.path.exists(argv[-1]))     # batch 暫存檔已刪
+
+    def test_download_aria2c_uses_torrent_cache(self):
+        class FakeJob:
+            argvs = []
+
+            def __init__(self, argv):
+                self.queue = queue_mod.Queue()
+                FakeJob.argvs.append(argv)
+
+            def start(self):
+                return True
+
+            def cancel(self):
+                pass
+
+        h = "5e" * 20
+        url = "magnet:?xt=urn:btih:" + h
+        cached = os.path.join(tempfile.gettempdir(), "md-test-cache.torrent")
+        app = self.make_app(engine="aria2c", links=url + " https://b.com/2")
+        app.torrent_cache[h] = cached
+        out_tmp = tempfile.mkdtemp(prefix="md-out-")
+        self.addCleanup(shutil.rmtree, out_tmp, ignore_errors=True)
+        app.var_outdir.set(out_tmp)                    # 位置必須明確設定才會下載
+        with mock.patch.object(runner, "DownloadJob", FakeJob):
+            app.on_download()                        # 啟動後未結束：batch 還在
+            batch = FakeJob.argvs[-1][-1]
+            with open(batch, "rb") as f:
+                content = f.read()                   # 磁力換快取 .torrent、http 原樣
+            self.assertEqual(content,
+                             (cached + "\r\nhttps://b.com/2\r\n").encode("utf-8"))
+            app.job.queue.put(("done", 0))
+            app._poll_job()                          # 模擬下一個輪詢 tick → 收尾刪檔
+        self.assertIsNone(app.job)
+        self.assertIsNone(app._poll_after)           # 沒有殘留的輪詢計時器
+        self.assertFalse(os.path.exists(batch))
+        self.assertEqual(app.var_status.get(), "下載完成")
+
+    def test_download_cancel_path(self):
+        class FakeJob:
+            def __init__(self, argv):
+                self.argv = argv
+                self.queue = queue_mod.Queue()
+                self.cancelled = False
+
+            def start(self):
+                return True
+
+            def cancel(self):
+                self.cancelled = True
+                self.queue.put(("done", 1))
+
+        app = self.make_app(links="https://a.com/1")
+        out_tmp = tempfile.mkdtemp(prefix="md-out-")
+        self.addCleanup(shutil.rmtree, out_tmp, ignore_errors=True)
+        app.var_outdir.set(out_tmp)                    # 位置必須明確設定才會下載
+        with mock.patch.object(runner, "DownloadJob", FakeJob):
+            app.on_download()
+            self.assertEqual(app.btn_download.cget("text"), "取消")
+            app.on_download()                            # 下載中 → 這顆就是取消
+            app._poll_job()                             # 模擬輪詢 tick 收 done 事件
+        self.assertTrue(app.job is None)
+        self.assertIsNone(app._poll_after)           # 沒有殘留的輪詢計時器
+        self.assertEqual(app.var_status.get(), "已取消")
+        self.assertEqual(app.btn_download.cget("text"), "下載")
 
 
 if __name__ == "__main__":

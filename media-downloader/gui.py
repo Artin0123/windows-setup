@@ -1,20 +1,89 @@
 """主視窗：頂部連結 / 引擎 / 參數 / 路徑 + 3 分頁 Notebook + 底部單行進度狀態列。
 
-單視窗紀律：本檔不得建立任何 Toplevel；所有 messagebox 統一從本檔發出。
-互動分界：版面、引擎可用態、純本地行為已接通；格式載入、磁力解析、下載執行
-等外部互動為階段 3 實作（見各 stub）。測試可經 tools / cfg 參數注入假環境。
+單視窗紀律：本檔不得建立任何 Toplevel，也不得使用 messagebox——
+所有提示一律走底部狀態列（_set_status）與下載日誌，確認類用「再按一次」兩段式。
+跨執行緒紀律：背景執行緒禁碰任何 Tk 元件——拉取結果一律 root.after(0, ...) 回
+主執行緒並包 try/except TclError（關窗後的殘餘回呼直接吞掉）。
+測試可經 tools / cfg 參數注入假環境（cfg 注入時不落盤）。
 """
+import atexit
+import ctypes
 import os
+import queue
+import re
+import shutil
+import tempfile
+import threading
 import tkinter as tk
-from tkinter import ttk, messagebox
+import tkinter.font as tkfont
+from tkinter import ttk
 
 import config
+import magnet
+import parsing
 import runner
 import theme
 
 LOG_MAX_LINES = 3000       # 下載日誌行數上限（防長任務卡頓）
 EDGE = theme.px(12)        # 視窗邊距（隨顯示縮放）
-GAP = theme.px(8)           # 列 / 區塊間距
+GAP = theme.px(8)          # 列 / 區塊間距
+POLL_MS = 100              # 下載事件輪詢間隔
+FMT_HEADERS = ["ID", "EXT", "RESOLUTION", "FPS", "CH", "FILESIZE", "TBR",
+               "PROTO", "VCODEC", "VBR", "ACODEC", "ABR", "ASR", "MORE INFO"]
+# yt-dlp -F 實測表頭（首啟無紀錄時的後備；載入清單後以 cfg["fmt_headers"] 為準）
+COL_PAD = theme.px(26)      # 自動欄寬：内容外另加的留白（實測校準：Tk 儲存格內縮 + 表頭與内容的視覺餘裕；改前先目測比對）
+COL_MIN = theme.px(60)      # 自動欄寬下限（避免空欄塌成一線）
+ERR_TAIL_CHARS = 900       # 失敗訊息只引尾端 N 字（夠看到原因、不淹沒日誌）
+MSG_NO_OUTDIR = "位置未設定：請輸入下載位置或按「預設」"   # 下載 / 開啓資料夾同一套文案
+RADIO_GAP = theme.px(16)   # 頂列單選鈕之間 / 與「下載」鈕的區隔（頂列密度低，刻意比 GAP 寬）
+# 參數選項的引擎歸屬顯示（config.ENGINE_* ↔ 人類可讀；"" = 通用）
+_ENGINE_ANY = "通用"
+_ENGINE_LABELS = {config.ENGINE_YTDLP: "yt-dlp", config.ENGINE_ARIA2: "aria2c"}
+_ENGINE_VALUES = {v: k for k, v in _ENGINE_LABELS.items()}     # 顯示 → 代碼
+
+
+def _engine_label(eng):
+    """引擎代碼 → 顯示文字（"" / 未知 → 通用）。"""
+    return _ENGINE_LABELS.get(eng, _ENGINE_ANY)
+
+_TEMP_PREFIX = "media-downloader-"   # 磁力 .torrent 暫存夾名（後接 pid）
+_TEMP_SWEPT = False                  # 啟動掃描只做一次（每行程）
+_KERNEL32 = None                     # 惰性載入（OpenProcess 查 pid 存活用）
+
+
+def _sweep_stale_temp():
+    """啟動時清掉 %TEMP% 裡「已死 pid」的 media-downloader-<pid> 暫存夾
+    （當機 / 被工作管理員收掉的殘留——on_close 與 atexit 都救不到那條路）。"""
+    global _TEMP_SWEPT
+    if _TEMP_SWEPT:
+        return
+    _TEMP_SWEPT = True
+    tmp = tempfile.gettempdir()
+    try:
+        names = os.listdir(tmp)
+    except OSError:
+        return
+    for name in names:
+        tail = name[len(_TEMP_PREFIX):] if name.startswith(_TEMP_PREFIX) else ""
+        if not tail.isdigit() or int(tail) == os.getpid() or _pid_alive(int(tail)):
+            continue                     # 自己 / 別的活著實例：不動
+        shutil.rmtree(os.path.join(tmp, name), ignore_errors=True)
+
+
+def _pid_alive(pid):
+    """Windows 行程是否活著（另一個實例的快取別誤刪）：OpenProcess 查得到
+    或被拒絕存取 → 當活著；查無此 pid → 已死可清。判斷不了 → 保守當活著。"""
+    global _KERNEL32
+    if _KERNEL32 is None:
+        _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    try:
+        h = _KERNEL32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    except Exception:
+        return True
+    if not h:
+        return ctypes.get_last_error() == 5           # ACCESS_DENIED → 別人的活行程
+    _KERNEL32.CloseHandle(h)
+    return True
 
 
 class App:
@@ -22,22 +91,41 @@ class App:
     def __init__(self, root, tools=None, cfg=None):
         self.root = root
         root.title("媒體下載器")
-        root.minsize(theme.px(880), theme.px(620))
-        root.geometry("%dx%d" % (theme.px(940), theme.px(660)))
+        min_w, min_h = theme.px(880), theme.px(620)
+        root.minsize(min_w, min_h)          # 最小尺寸
+        root.geometry("%dx%d" % (min_w, min_h))   # 預設 = 最小
         # cfg 注入（測試用）時不落盤，避免動到真的 config.json
         self._persist = cfg is None
         self.cfg = cfg if cfg is not None else config.load()
         self.tools = tools if tools is not None else runner.detect_tools()
 
-        # ----- 執行期狀態（階段 3 使用）
-        self.fmt_headers = []             # 格式列表表頭
-        self.fmt_items = []               # parsing.FormatItem 清單
+        # ----- 執行期狀態
+        self._ui_font = tkfont.Font(root=root, family=theme.FONT_FAMILY,
+                                     size=theme.FONT_SIZE)   # 自動欄寬量測用（與表格同字體）
+        self.fmt_items = []               # parsing.FormatItem 清單（目前分頁內容）
         self.fmt_codes = set()            # 已選的格式 ID / 檔案索引
         self.fmt_magnet = False           # 磁力檔案清單模式
         self.fmt_source = ""              # 清單來源連結（改變即作廢）
-        self.torrent_cache = {}           # {infohash: .torrent 路徑}
-        self.job = None                  # runner.DownloadJob
-        self.opt_editing = None           # 參數管理編輯中的選項名稱（更新模式）
+        self.torrent_cache = {}           # {infohash: .torrent 路徑}（單次執行期）
+        self.job = None
+        self._batch_file = None
+        self._poll_after = None           # 排程中的輪詢計時器（結束/關窗要取消）
+        self._cancelling = False
+        self._loading = False             # 格式清單載入中
+        self._updating = False            # 程式改參數列時的回呼防護
+        self.opt_editing = None           # 參數管理編輯中的選項索引（更新模式）
+        self._pending_delete = None       # 刪除確認中：待刪的選項索引（再按一次才刪）
+        self._dl_confirm = None          # 下載確認中：待確認的情境（再按一次下載才繼續；
+                                        #   連結 / 參數一變就作廢重算）
+        self._urls_memo = (None, [], "")  # urls() 備忘：(鍵, 連結, 讀檔錯誤)——見 urls()
+        self._urls_err = ""               # 最近一次 urls() 的讀檔錯誤（下載時提示用）
+        # 磁力 .torrent 暫存：%TEMP%\media-downloader-<pid>\。三層清理：
+        #   on_close（關窗立即清）→ atexit（非 on_close 的結束路徑，如直接 destroy）
+        #   → 啟動時 _sweep_stale_temp（當機 / 被砍的殘留；前兩層救不到那條路）
+        _sweep_stale_temp()
+        self._temp_root = os.path.join(tempfile.gettempdir(),
+                                       "media-downloader-%d" % os.getpid())
+        atexit.register(shutil.rmtree, self._temp_root, True)
 
         # ----- 頂部操作列（引擎單選鈕 + 下載鈕）
         top = ttk.Frame(root)
@@ -47,54 +135,52 @@ class App:
         ttk.Label(top, text="連結").grid(row=0, column=0)
         radios = ttk.Frame(top)
         radios.grid(row=0, column=1, sticky="e")
-        self.var_engine = tk.StringVar(value=self.cfg.get("engine"))
+        self.var_engine = tk.StringVar(
+            value=self.cfg.get("engine") if self.cfg.get("engine") in config.ENGINES
+            else config.ENGINE_YTDLP)   # 注入 / 手改的壞值在這裡一次擋下
         self.rb_ytdlp = ttk.Radiobutton(radios, text="yt-dlp", value=config.ENGINE_YTDLP,
                                        variable=self.var_engine,
                                        command=self.on_engine_change)
-        self.rb_ytdlp.grid(row=0, column=0, padx=(0, theme.px(16)))
+        self.rb_ytdlp.grid(row=0, column=0, padx=(0, RADIO_GAP))
         self.rb_aria2c = ttk.Radiobutton(radios, text="aria2c", value=config.ENGINE_ARIA2,
-                                        variable=self.var_engine,
-                                        command=self.on_engine_change)
-        self.rb_aria2c.grid(row=0, column=1, padx=(0, theme.px(16)))
+                                         variable=self.var_engine,
+                                         command=self.on_engine_change)
+        self.rb_aria2c.grid(row=0, column=1, padx=(0, RADIO_GAP))
         self.btn_download = ttk.Button(top, text="下載", command=self.on_download)
         self.btn_download.grid(row=0, column=2)
 
-        # ----- 連結輸入（固定 4 行高的 dark_text；一行單一、多行批量）
-        links = ttk.Frame(root)
-        links.grid(row=1, column=0, columnspan=3, sticky="ew", padx=EDGE, pady=(0, GAP))
-        links.rowconfigure(0, weight=1)
-        links.columnconfigure(0, weight=1)
-        self.txt_links = theme.dark_text(links, height=4)
-        self.txt_links.grid(row=0, column=0, sticky="nsew")
-        self.sb_links_y = ttk.Scrollbar(links, orient="vertical",
-                                        command=self.txt_links.yview)
-        self.sb_links_y.grid(row=0, column=1, sticky="ns")
-        theme.attach_scroll(self.txt_links, self.sb_links_y)
-        self.sb_links_x = ttk.Scrollbar(links, orient="horizontal",
-                                        command=self.txt_links.xview)
-        self.sb_links_x.grid(row=1, column=0, sticky="ew")
-        theme.attach_scroll(self.txt_links, self.sb_links_x, horizontal=True)
+        # ----- 連結輸入（單行：直接連結，或清單檔路徑如 C:/path/to/files.txt）
+        self.var_links = tk.StringVar()
+        self.ent_links = theme.dark_entry(root, textvariable=self.var_links)
+        self.ent_links.grid(row=1, column=0, columnspan=3, sticky="ew",
+                            padx=EDGE, pady=(0, GAP))
+        self.var_links.trace_add("write", self._on_links_modified)
 
         # ----- 參數列
         ttk.Label(root, text="參數").grid(row=2, column=0, sticky="w",
                                           padx=(EDGE, GAP), pady=(0, GAP))
         root.columnconfigure(1, weight=1)
         self.var_args = tk.StringVar()
+        self.var_args.trace_add("write", self._on_args_changed)
         self.ent_args = theme.dark_entry(root, textvariable=self.var_args)
         self.ent_args.grid(row=2, column=1, sticky="ew", pady=(0, GAP))
-        self.btn_save_args = ttk.Button(root, text="儲存", command=self.on_save_args)
-        self.btn_save_args.grid(row=2, column=2, sticky="e",
-                                padx=(GAP, EDGE), pady=(0, GAP))
 
-        # ----- 路徑列
+        # ----- 路徑列（未設定 = 空 = 系統 Downloads；有「儲存」按鈕明確確認）
         ttk.Label(root, text="位置").grid(row=3, column=0, sticky="w",
                                           padx=(EDGE, GAP), pady=(0, GAP))
-        self.var_outdir = tk.StringVar(value=self.cfg.get("output_dir", ""))
+        self.var_outdir = tk.StringVar(value=(self.cfg.get("output_dir") or "").strip())
         self.ent_outdir = theme.dark_entry(root, textvariable=self.var_outdir)
         self.ent_outdir.grid(row=3, column=1, sticky="ew", pady=(0, GAP))
-        self.btn_folder = ttk.Button(root, text="開啟資料夾", command=self.on_open_folder)
-        self.btn_folder.grid(row=3, column=2, sticky="e",
-                             padx=(GAP, EDGE), pady=(0, GAP))
+        self.ent_outdir.bind("<Return>", self._on_outdir_return)
+        outbtns = ttk.Frame(root)
+        outbtns.grid(row=3, column=2, sticky="e", padx=(GAP, EDGE), pady=(0, GAP))
+        self.btn_save_outdir = ttk.Button(outbtns, text="儲存", command=self.on_save_path)
+        self.btn_save_outdir.grid(row=0, column=0, padx=(0, GAP))
+        self.btn_default_outdir = ttk.Button(outbtns, text="預設",
+                                             command=self.on_fill_default_outdir)
+        self.btn_default_outdir.grid(row=0, column=1, padx=(0, GAP))
+        self.btn_folder = ttk.Button(outbtns, text="開啟資料夾", command=self.on_open_folder)
+        self.btn_folder.grid(row=0, column=2)
 
         # ----- 3 分頁
         self.notebook = ttk.Notebook(root)
@@ -119,6 +205,7 @@ class App:
 
         self._refill_options()
         self._apply_tools()
+        self._fmt_columns_for_engine()   # 啟動時欄位就依引擎設定（cfg 可能記成 aria2c）
         theme.apply_dark_titlebar(root)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -135,14 +222,10 @@ class App:
                                  state="normal" if ar else "disabled")
         if not yt and not ar:
             self.btn_download.configure(state="disabled")
-            messagebox.showerror(
-                "媒體下載器",
-                "找不到 yt-dlp 與 aria2c。\n請至少安裝其中一個並加入 PATH 後再啟動。")
+            self._set_status("找不到 yt-dlp 與 aria2c：請至少安裝一個並加入 PATH", theme.ERR)
+            self.log("✖ 找不到 yt-dlp 與 aria2c。請至少安裝其中一個並加入 PATH 後重新啟動。")
             return
-        if yt and ar:
-            if self.var_engine.get() not in config.ENGINES:
-                self.var_engine.set(config.ENGINE_YTDLP)
-        else:
+        if not (yt and ar):              # 只剩一個 → 自動選它（var 建立時已保證是合法引擎）
             self.var_engine.set(config.ENGINE_YTDLP if yt else config.ENGINE_ARIA2)
         if self.cfg.get("engine") != self.var_engine.get():
             self.cfg["engine"] = self.var_engine.get()
@@ -170,26 +253,297 @@ class App:
         self.var_fmt_status = tk.StringVar(value="尚未載入")
         ttk.Label(top, textvariable=self.var_fmt_status, style="Dim.TLabel"
                   ).grid(row=0, column=1, sticky="w", padx=(GAP, 0))
-        self.tree_formats = ttk.Treeview(f, show="headings", selectmode="none",
-                                         columns=self._fmt_columns())
-        self._fmt_headings(self.tree_formats, self._fmt_columns())
+        self.tree_formats = ttk.Treeview(f, show="headings", selectmode="none")
+        self._fmt_setup_columns(FMT_HEADERS)
         self.tree_formats.grid(row=1, column=0, sticky="nsew")
         self.fmt_sb_y = ttk.Scrollbar(f, orient="vertical", command=self.tree_formats.yview)
         self.fmt_sb_y.grid(row=1, column=1, sticky="ns")
         theme.attach_scroll(self.tree_formats, self.fmt_sb_y)
+        self.fmt_sb_x = ttk.Scrollbar(f, orient="horizontal", command=self.tree_formats.xview)
+        self.fmt_sb_x.grid(row=2, column=0, sticky="ew")
+        theme.attach_scroll(self.tree_formats, self.fmt_sb_x, horizontal=True)
+        self.tree_formats.bind("<Button-1>", self._lock_columns)
+        self.tree_formats.bind("<Motion>", self._lock_columns_motion)
+        self.tree_formats.bind("<ButtonRelease-1>", self._on_formats_click)
         return f
 
-    @staticmethod
-    def _fmt_columns():
-        """初始欄（載入清單後依實際表頭重設）。"""
-        return ("ID", "EXT", "RESOLUTION", "FPS", "TBR",
-                "FILESIZE", "VCODEC", "ACODEC", "MORE INFO")
+    def _fmt_setup_columns(self, headers, stretch_first=False):
+        """依實際表頭重設欄（yt-dlp 依 -F 輸出；磁力固定「檔案 / 大小」）。
+        對齊：MORE INFO 靠左（長文字好讀），其餘欄位置中（表頭同步）。
+        欄寬交給 _autofit_columns 依內容調整（最寬那行為主）。"""
+        cols = ["c%d" % i for i in range(len(headers))]
+        self.tree_formats.configure(columns=cols)
+        for i, (c, h) in enumerate(zip(cols, headers)):
+            anchor = "w" if h == "MORE INFO" else "center"
+            self.tree_formats.heading(c, text=h, anchor=anchor)
+            last = (i == 0) if stretch_first else (i == len(headers) - 1)
+            self.tree_formats.column(c, anchor=anchor, stretch=last)
+        self._autofit_columns(self.tree_formats)
 
     @staticmethod
-    def _fmt_headings(tree, cols):
-        for c in cols:
-            tree.heading(c, text=c.replace("_", " "))
-            tree.column(c, width=theme.px(90), anchor="w", stretch=(c == "MORE INFO"))
+    def _lock_columns(event):
+        """欄位鎖定：表頭不能拖曳調換順序（Tk 支援時攔下）、分隔線不能拖曳改欄寬
+        （欄寬一律由 _autofit_columns 依內容決定，手改會被下次重填蓋掉）。
+        只攔 Button-1 的表頭 / 分隔線區域；資料列點擊走 ButtonRelease 不受影響。"""
+        if event.widget.identify_region(event.x, event.y) in ("heading", "separator"):
+            return "break"
+        return None
+
+    @staticmethod
+    def _lock_columns_motion(event):
+        """懸浮在表頭 / 分隔線上不出現伸縮游標（↔）：欄位已鎖定，
+        游標不該暗示可拖（break 掉 class binding 對 -cursor 的設定）。"""
+        if event.widget.identify_region(event.x, event.y) in ("heading", "separator"):
+            return "break"
+        return None
+
+    def _autofit_columns(self, tree):
+        """欄寬 = max(表頭, 所有資料列) 的文字寬度（顯示的最大那行為主）。
+        同步設 minwidth：Tk 對 stretch 欄在總寬超過表格時會往下壓到 minwidth
+        （預設 20px → 最後一欄被壓扁截斷）；設成内容寬就壓不動，超寬交給水平捲軸。"""
+        for c in tree["columns"]:
+            w = self._ui_font.measure(tree.heading(c, "text") or "")
+            for iid in tree.get_children():
+                w = max(w, self._ui_font.measure(tree.set(iid, c) or ""))
+            w = max(w + COL_PAD, COL_MIN)
+            tree.column(c, width=w, minwidth=w)
+
+    def _on_formats_click(self, event):
+        iid = self.tree_formats.identify_row(event.y)
+        if not iid:
+            return
+        self._toggle_format(self.tree_formats.index(iid))
+
+    def _toggle_format(self, idx):
+        """磁力檔案（kind -1）純開關；其他：影音合一單選、純影/純音同類切換、
+        不同類以 + 疊加（-f 永遠在最前）。"""
+        f = self.fmt_items[idx]
+        sel = self.fmt_codes
+        if f.kind == parsing.FormatItem.KIND_MAGNET:
+            if f.code in sel:            # 磁力檔案是純開關：點一下切換選取
+                sel.remove(f.code)
+            else:
+                sel.add(f.code)
+        elif f.code in sel:
+            sel.remove(f.code)
+        else:
+            if f.kind == parsing.FormatItem.KIND_COMBINED:
+                sel.clear()
+            else:
+                sel.difference_update(
+                    it.code for it in self.fmt_items
+                    if it.kind in (parsing.FormatItem.KIND_COMBINED, f.kind))
+            sel.add(f.code)
+        self._write_format_arg()
+        self._refresh_fmt_selection()
+
+    def _write_format_arg(self):
+        """選取結果寫進參數列：yt-dlp → -f v+a（kind 排序，純影在前）；磁力 → --select-file。"""
+        a = self.var_args.get()
+        if self.fmt_magnet:
+            nums = sorted(int(c) for c in self.fmt_codes if c.isdigit())
+            a = parsing.ArgsText.set_select_file(
+                a, parsing.ArgsText.compress_selection(nums) if nums else "")
+        else:
+            chosen = sorted((it for it in self.fmt_items if it.code in self.fmt_codes),
+                            key=lambda it: it.kind)
+            a = parsing.ArgsText.set_format(a, "+".join(it.code for it in chosen))
+        self._set_args(a)
+
+    def _refresh_fmt_selection(self):
+        self.tree_formats.selection_set(
+            [str(i) for i, it in enumerate(self.fmt_items) if it.code in self.fmt_codes])
+
+    def _fmt_columns_for_engine(self):
+        """欄位配置跟引擎走：aria2c 只可能載磁力檔案清單 → 「檔案 / 大小」；
+        yt-dlp → 上次實際解析的表頭（cfg["fmt_headers"]），没紀錄才用後備欄位。"""
+        if self.var_engine.get() == config.ENGINE_ARIA2:
+            self._fmt_setup_columns(["檔案", "大小"], stretch_first=True)
+        else:
+            self._fmt_setup_columns(self.cfg.get("fmt_headers") or FMT_HEADERS)
+
+    def _reset_formats(self):
+        """清單作廢（連結變了 / 引擎切了）：清面板、選取與選取狀態，
+        欄位依引擎重設（aria2c → 檔案/大小、yt-dlp → 格式表九欄），移除 --select-file。"""
+        self.fmt_items = []
+        self.fmt_codes = set()
+        self.fmt_magnet = False
+        self.fmt_source = ""
+        self.tree_formats.delete(*self.tree_formats.get_children())
+        self._fmt_columns_for_engine()
+        self.var_fmt_status.set("尚未載入")
+        self._set_args(parsing.ArgsText.set_select_file(self.var_args.get(), ""))
+
+    # -------------------------------------------------- 載入清單（背景拉取）
+
+    def on_load_list(self):
+        """載入清單：只有「單行直接輸入恰好一個連結」才能列格式；
+        清單檔路徑、多行內容、多個連結一律不提供（提示寫在狀態列，不彈窗）。"""
+        if self._loading:
+            return
+        exe = self.tools.get("ytdlp" if self.var_engine.get() == config.ENGINE_YTDLP
+                             else "aria2c")
+        if not exe:
+            self.var_fmt_status.set("引擎不可用")
+            return
+        url = self.single_link()
+        if not url:                     # 列不出來的原因逐一提示（不彈窗）
+            text = self.var_links.get().strip()
+            if not text:
+                self.var_fmt_status.set("請先輸入連結")
+            elif self.links_file():
+                self.var_fmt_status.set("清單檔模式：不可列出格式")
+            elif "\n" in text or "\r" in text:
+                self.var_fmt_status.set("多行內容：不可列出格式")
+            else:
+                self.var_fmt_status.set("多個連結：不可列出格式")
+            return
+        if self.var_engine.get() == config.ENGINE_ARIA2:
+            if magnet.is_magnet(url):
+                self._load_magnet(url)
+            else:
+                self.var_fmt_status.set("需要 yt-dlp（格式列表）")
+            return
+        if magnet.is_magnet(url):
+            self.var_fmt_status.set("磁力連結需要 aria2c 引擎")
+            return
+        self._load_formats_ytdlp(url)
+
+    def _begin_load(self, url, status):
+        """載入清單共用前置：禁鈕、記下來源連結（收尾時比對用）、狀態列提示。"""
+        self._loading = True
+        self.btn_load_list.state(["disabled"])
+        self.fmt_source = url
+        self.var_fmt_status.set(status)
+
+    def _spawn(self, work):
+        """把拉取工作丢到背景執行緒（daemon：關窗不必等它收尾）。"""
+        threading.Thread(target=work, daemon=True).start()
+
+    def _load_done(self, url, engine=None):
+        """載入收尾共用：還原按鈕；等待期間連結 / 引擎變了 → 回 False（結果丟棄）。
+        門檻與啟動同一套（single_link）：多貼了一個連結也算「來源變了」。"""
+        self._loading = False
+        self.btn_load_list.state(["!disabled"])
+        if self.fmt_source != url or self.single_link() != url:
+            return False
+        return engine is None or self.var_engine.get() == engine
+
+    def _load_formats_ytdlp(self, url):
+        self._begin_load(url, "列出格式中…")
+
+        def work():
+            started, code, so, se, timed_out = runner.run_cmd(
+                runner.ensure_encoding([self.tools["ytdlp"], "--list-formats",
+                                        "--playlist-items", "1", url]),
+                timeout=120)               # ensure_encoding 同 build_cmd：防 ANSI 亂碼
+            self._post(lambda: self._finish_list_ytdlp(
+                url, started, code, so, se, timed_out))
+
+        self._spawn(work)
+
+    def _finish_list_ytdlp(self, url, started, code, so, se, timed_out):
+        if not self._load_done(url):
+            return                      # 等待期間連結或引擎變了 → 捨棄結果
+        if not started:
+            self.var_fmt_status.set("無法啟動 yt-dlp")
+            return
+        if timed_out:
+            self.var_fmt_status.set("列出格式逾時，可再點一次重試")
+            return
+        headers, items = parsing.parse_formats(so)
+        if not items:
+            msg = (se or so or "").strip()
+            self.var_fmt_status.set("解析格式失敗（結束碼 %s），詳見日誌" % code)
+            self.log("✖ 解析格式失敗（結束碼 %s）：\n  %s" % (code, msg[-ERR_TAIL_CHARS:]))
+            return
+        if list(headers) != list(self.cfg.get("fmt_headers") or []):
+            self.cfg["fmt_headers"] = list(headers)   # 記住實際表頭，下次當預設欄位
+            self._save_cfg()
+        self._fmt_setup_columns(headers)
+        self.tree_formats.delete(*self.tree_formats.get_children())
+        for i, it in enumerate(items):
+            self.tree_formats.insert("", "end", iid=str(i), values=it.cells)
+        self._autofit_columns(self.tree_formats)   # 欄寬依實際內容調整
+        self.fmt_items = items
+        self.fmt_codes = set()
+        self.fmt_magnet = False
+        self.fmt_source = url
+        self.var_fmt_status.set("共 %d 個格式" % len(items))
+        stale = parsing.ArgsText.get_format(self.var_args.get())
+        if stale:                  # 舊 -f 指向别的來源：清掉且讓使用者知道（欄位內容有變）
+            self.log("已清除先前的 -f %s（清單來源已換，舊格式代碼失效）" % stale)
+        self._set_args(parsing.ArgsText.set_format(self.var_args.get(), ""))
+        self._refresh_fmt_selection()
+
+    def _load_magnet(self, url):
+        self._begin_load(url, "取得磁力資訊中…（通常 5～30 秒）")
+        exe = self.tools["aria2c"]
+        h = magnet.info_hash(url)
+
+        def work():
+            torrent = self.torrent_cache.get(h)
+            ti = magnet.torrent_info_file(torrent) if torrent else None
+            err, timed_out, code = "", False, 0
+            if ti is None:
+                # 沒有快取或快取壞掉 → 重新抓一份（aria2c 會直接覆寫 <hash>.torrent）
+                try:
+                    os.makedirs(self._temp_root, exist_ok=True)
+                except OSError:
+                    pass
+                argv = ([exe] + parsing.split_args(magnet.META_ARGS)
+                        + ["-d", self._temp_root, url])
+                started, code, so, se, timed_out = runner.run_cmd(argv, timeout=60)
+                torrent = os.path.join(self._temp_root, h + ".torrent")
+                ti = (magnet.torrent_info_file(torrent)
+                      if started and os.path.exists(torrent) else None)
+                if ti is not None:
+                    self.torrent_cache[h] = torrent     # 快取命中後不必再等 DHT
+                elif not timed_out:
+                    err = self._filter_dht_noise((so or "").strip() or se)[-ERR_TAIL_CHARS:]
+            self._post(lambda: self._finish_list_magnet(url, ti, timed_out, code, err))
+
+        self._spawn(work)
+
+    @staticmethod
+    def _filter_dht_noise(s):
+        """過濾 dht.dat 首次不存在時的無害錯誤行。"""
+        out = [ln for ln in (s or "").replace("\r", "").split("\n")
+               if ln.strip() and "DHT routing table" not in ln]
+        return "\n".join(out)
+
+    def _finish_list_magnet(self, url, ti, timed_out, code, err):
+        if not self._load_done(url, engine=config.ENGINE_ARIA2):
+            return                      # 等待期間連結或引擎變了 → 捨棄結果
+        if ti is not None and ti.visible:
+            self._fmt_setup_columns(["檔案", "大小"], stretch_first=True)
+            self.tree_formats.delete(*self.tree_formats.get_children())
+            self.fmt_items = [
+                parsing.FormatItem(str(e.index), [e.path, magnet.format_size(e.length)],
+                                    parsing.FormatItem.KIND_MAGNET)
+                for e in ti.visible]
+            for i, it in enumerate(self.fmt_items):
+                self.tree_formats.insert("", "end", iid=str(i), values=it.cells)
+            self._autofit_columns(self.tree_formats)   # 欄寬依實際檔名調整
+            self.fmt_codes = set()
+            self.fmt_magnet = True
+            self.fmt_source = url
+            stat = (ti.root + " ｜ " if ti.root else "")
+            stat += "共 %d 個檔案、合計 %s（未選取 = 下載全部）" % (
+                len(self.fmt_items), magnet.format_size(ti.total_length))
+            self.var_fmt_status.set(stat)
+            stale = parsing.ArgsText.get_select_file(self.var_args.get())
+            if stale:              # 上一份清單的殘留選取：清掉且讓使用者知道（欄位內容有變）
+                self.log("已清除先前的 --select-file %s（清單來源已換）" % stale)
+            self._set_args(parsing.ArgsText.set_select_file(self.var_args.get(), ""))
+            self._refresh_fmt_selection()
+            return
+        if timed_out:
+            self.var_fmt_status.set("取得磁力資訊逾時（可能沒有來源），可再點一次重試")
+            return
+        self.var_fmt_status.set("取得磁力資訊失敗（結束碼 %s），詳見日誌" % code)
+        self.log("✖ 取得磁力資訊失敗（結束碼 %s）：\n  %s"
+                 % (code, err if err else "沒有輸出。"))
 
     # ================================================== 分頁 2：參數管理
 
@@ -198,44 +552,243 @@ class App:
         f.rowconfigure(0, weight=1)
         f.columnconfigure(0, weight=1)
         self.tree_options = ttk.Treeview(f, show="headings", selectmode="browse",
-                                         columns=("name", "args"))
+                                         columns=("name", "args", "engine"))
         self.tree_options.heading("name", text="名稱")
         self.tree_options.heading("args", text="參數")
-        self.tree_options.column("name", width=theme.px(230), anchor="w", stretch=False)
-        self.tree_options.column("args", width=theme.px(520), anchor="w", stretch=True)
+        self.tree_options.heading("engine", text="引擎")
+        self.tree_options.column("name", anchor="w", stretch=False)
+        self.tree_options.column("args", anchor="w", stretch=True)
+        self.tree_options.column("engine", anchor="w", stretch=False)
+        self.tree_options.tag_configure("on", background=theme.OPT_ON)
         self.tree_options.grid(row=0, column=0, sticky="nsew")
         self.opt_sb_y = ttk.Scrollbar(f, orient="vertical", command=self.tree_options.yview)
         self.opt_sb_y.grid(row=0, column=1, sticky="ns")
         theme.attach_scroll(self.tree_options, self.opt_sb_y)
+        self.opt_sb_x = ttk.Scrollbar(f, orient="horizontal", command=self.tree_options.xview)
+        self.opt_sb_x.grid(row=1, column=0, sticky="ew")
+        theme.attach_scroll(self.tree_options, self.opt_sb_x, horizontal=True)
+        self.tree_options.bind("<Button-1>", self._lock_columns)
+        self.tree_options.bind("<Motion>", self._lock_columns_motion)
+        self.tree_options.bind("<ButtonRelease-1>", self._on_options_click)
 
-        # 內嵌編輯列：名稱 + 參數（選中按「編輯」才進入更新模式；否則為新增）
+        # 內嵌編輯列：名稱 + 參數（「編輯」載入選中列後按鈕變「儲存」；「新增」一律加新項目）
         edit = ttk.Frame(f)
-        edit.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(GAP, 0))
+        edit.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(GAP, 0))
         edit.columnconfigure(1, weight=1)
         edit.columnconfigure(3, weight=3)
         ttk.Label(edit, text="名稱").grid(row=0, column=0, padx=(0, GAP))
         self.var_opt_name = tk.StringVar()
-        theme.dark_entry(edit, textvariable=self.var_opt_name
-                         ).grid(row=0, column=1, sticky="ew", padx=(0, GAP))
+        self.ent_opt_name = theme.dark_entry(edit, textvariable=self.var_opt_name)
+        self.ent_opt_name.grid(row=0, column=1, sticky="ew", padx=(0, GAP))
         ttk.Label(edit, text="參數").grid(row=0, column=2, padx=(0, GAP))
         self.var_opt_args = tk.StringVar()
-        theme.dark_entry(edit, textvariable=self.var_opt_args
-                         ).grid(row=0, column=3, sticky="ew")
+        self.ent_opt_args = theme.dark_entry(edit, textvariable=self.var_opt_args)
+        self.ent_opt_args.grid(row=0, column=3, sticky="ew")
+        # 引擎歸屬：通用 = 兩邊都能套；yt-dlp / aria2c = 只在該引擎下可套（套錯引擎會炸）
+        ttk.Label(edit, text="引擎").grid(row=0, column=4, padx=(GAP, 0))
+        self.var_opt_engine = tk.StringVar(value=_ENGINE_ANY)
+        self.cmb_opt_engine = ttk.Combobox(
+            edit, textvariable=self.var_opt_engine, state="readonly", width=8,
+            values=(_ENGINE_ANY,) + tuple(_ENGINE_LABELS.values()))
+        self.cmb_opt_engine.grid(row=0, column=5, padx=(GAP, 0), sticky="w")
+        # 按鈕列：左邊文字提示（取代彈窗），右邊 新增 / 編輯（編輯中變「儲存」）/ 刪除
         btns = ttk.Frame(f)
-        btns.grid(row=2, column=0, columnspan=2, sticky="e", pady=(GAP, 0))
-        ttk.Button(btns, text="新增", command=self.on_option_add
-                   ).grid(row=0, column=0, padx=(0, GAP))
-        ttk.Button(btns, text="編輯", command=self.on_option_edit
-                   ).grid(row=0, column=1, padx=(0, GAP))
-        ttk.Button(btns, text="刪除", command=self.on_option_delete
-                   ).grid(row=0, column=2)
+        btns.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(GAP, 0))
+        btns.columnconfigure(0, weight=1)
+        self.var_opt_hint = tk.StringVar(value="")
+        ttk.Label(btns, textvariable=self.var_opt_hint, style="Dim.TLabel"
+                  ).grid(row=0, column=0, sticky="w")
+        box = ttk.Frame(btns)
+        box.grid(row=0, column=1, sticky="e")
+        self.btn_opt_add = ttk.Button(box, text="新增", command=self.on_option_add)
+        self.btn_opt_add.grid(row=0, column=0, padx=(0, GAP))
+        self.btn_opt_edit = ttk.Button(box, text="編輯", command=self.on_option_edit)
+        self.btn_opt_edit.grid(row=0, column=1, padx=(0, GAP))
+        self.btn_opt_del = ttk.Button(box, text="刪除", command=self.on_option_delete)
+        self.btn_opt_del.grid(row=0, column=2)
         return f
 
     def _refill_options(self):
-        """依 cfg["options"] 重填參數管理表。"""
-        self.tree_options.delete(*self.tree_options.get_children())
+        """依 cfg["options"] 重填參數管理表（已套用的選項高亮；保留選取列）。"""
+        t = self.tree_options
+        kept = [t.index(s) for s in t.selection()]
+        t.delete(*t.get_children())
+        children = []
         for o in self.cfg.get("options", []):
-            self.tree_options.insert("", "end", values=(o["name"], o["args"]))
+            children.append(t.insert(
+                "", "end",
+                values=(o["name"], o["args"], _engine_label(o.get("engine", ""))),
+                tags=("on",) if self._is_option_on(o) else ()))
+        t.selection_set([children[i] for i in kept if i < len(children)])
+        self._autofit_columns(t)          # 欄寬依實際內容調整（名稱/參數最寬那行為主）
+
+    def _refresh_option_tags(self):
+        """只更新參數管理表的「已套用」高亮（參數列變動時用：
+        不重建列、不重算欄寬——手改參數每敲一鍵都走這裡，不能整表重填）。"""
+        t = self.tree_options
+        opts = self.cfg["options"]
+        for iid in t.get_children():
+            i = t.index(iid)
+            t.item(iid, tags=("on",) if i < len(opts) and self._is_option_on(opts[i])
+                   else ())
+
+    def _is_option_on(self, o):
+        """已套用判定（token 級）：選項 token 序列連續出現在參數列中，且沒有
+        「更長且包含它」的其他選項也套用著（最具體者優先，避免一般版與加速版同時亮）。
+        引擎專用參數在別的引擎下一律不算已套用。"""
+        eng = o.get("engine") or ""
+        if eng and eng != self.var_engine.get():
+            return False
+        cur = parsing.ArgsText.tokens(self.var_args.get())
+        want = parsing.ArgsText.tokens(o["args"])
+        if not parsing.ArgsText.contains(cur, want):
+            return False
+        for p in self.cfg["options"]:
+            pt = parsing.ArgsText.tokens(p["args"])
+            if p is not o and len(pt) > len(want) \
+                    and parsing.ArgsText.contains(pt, want) \
+                    and parsing.ArgsText.contains(cur, pt):
+                return False
+        return True
+
+    def _on_options_click(self, event):
+        iid = self.tree_options.identify_row(event.y)
+        if iid:
+            self._toggle_option(self.tree_options.index(iid))
+
+    def _toggle_option(self, idx):
+        """單擊 = 套用／取消套用：先移其他已套用（長的先移），再切換自己。
+        引擎專用參數在別的引擎下點擊 → 擋下並提示（參數只對該引擎有意義）。"""
+        o = self.cfg["options"][idx]
+        eng = o.get("engine") or ""
+        if eng and eng != self.var_engine.get():
+            self._hint("「%s」是 %s 專用參數（目前引擎：%s）——先切引擎或把選項改成通用"
+                       % (o["name"], _engine_label(eng),
+                          _engine_label(self.var_engine.get())))
+            return
+        a = self.var_args.get()
+        was_on = self._is_option_on(o)
+        for p in sorted(self.cfg["options"],
+                        key=lambda p: -len(parsing.ArgsText.tokens(p["args"]))):
+            if p is not o and parsing.ArgsText.has(a, p["args"]):
+                a = parsing.ArgsText.remove(a, p["args"])
+        if was_on:
+            a = parsing.ArgsText.remove(a, o["args"])
+        else:
+            if parsing.ArgsText.get_format(o["args"]):
+                a = parsing.ArgsText.set_format(a, "")
+            a = parsing.ArgsText.move_format_first(parsing.ArgsText.add(a, o["args"]))
+        # 裸 set（不走 _set_args 的 _updating 防護）：這裡必須讓 _on_args_changed 的
+        # trace 跑到，參數管理高亮才會同步；防護版會把 trace 擋掉。
+        self.var_args.set(parsing.ArgsText.norm(a))
+
+    def _hint(self, text):
+        """參數管理左側文字提示（取代彈窗）。"""
+        self.var_opt_hint.set(text)
+
+    def _exit_edit_mode(self):
+        """離開編輯模式：按鈕還原「編輯」。"""
+        self.opt_editing = None
+        self.btn_opt_edit.configure(text="編輯")
+
+    def _opt_engine_value(self):
+        """編輯列引擎下拉 → 代碼（通用 → ""）。"""
+        return _ENGINE_VALUES.get(self.var_opt_engine.get(), "")
+
+    def _save_option(self, name, args, engine, idx=None):
+        """新增（idx=None）/ 覆寫（idx=指定）一個選項：驗證、重複檢查、存檔、清編輯列。
+        engine = 引擎歸屬（"" = 通用；yt-dlp / aria2c 專用參數只在該引擎下可套）。
+        回傳 None = 成功；字串 = 擋下原因（提示用）。新增與儲存共用同一套流程。"""
+        if not name or not args:
+            return "名稱與參數都要填寫"
+        if any(o["name"] == name and o["args"] == args
+               for i, o in enumerate(self.cfg["options"]) if i != idx):
+            return "已有相同的項目「%s」" % name
+        item = {"name": name, "args": args, "engine": engine}
+        if idx is None:
+            self.cfg["options"].append(item)
+        else:
+            self.cfg["options"][idx] = item
+        self._save_cfg()
+        self._pending_delete = None
+        self.var_opt_name.set("")
+        self.var_opt_args.set("")
+        self.var_opt_engine.set(_ENGINE_ANY)
+        return None
+
+    def on_option_add(self):
+        """新增：一律加新項目後清空編輯列（編輯中按新增 = 離開編輯模式再加）；
+        與既有項目完全相同（名稱 + 參數）則擋下，避免編輯列殘留內容重複存入。"""
+        name = self.var_opt_name.get().strip()
+        err = self._save_option(name, parsing.ArgsText.norm(self.var_opt_args.get()),
+                                self._opt_engine_value())
+        if err:
+            self._hint("%s，沒有新增" % err)
+            return
+        self._exit_edit_mode()
+        self._hint("已新增「%s」" % name)
+        self._refill_options()
+
+    def on_option_edit(self):
+        """同一顆按鈕兩種角色：平時「編輯」→ 載入選中列進入編輯模式（按鈕變「儲存」）；
+        編輯中是「儲存」→ 把編輯列內容存回該項目並還原按鈕（與新增共用 _save_option）。"""
+        if self.opt_editing is not None:
+            idx = self.opt_editing
+            if idx >= len(self.cfg["options"]):    # 等待期間清單變短：直接離開編輯模式
+                self._exit_edit_mode()
+                return
+            name = self.var_opt_name.get().strip()
+            err = self._save_option(name,
+                                    parsing.ArgsText.norm(self.var_opt_args.get()),
+                                    self._opt_engine_value(), idx)
+            if err:
+                self._hint("%s，沒有儲存" % err)
+                return
+            self._exit_edit_mode()
+            self._hint("已儲存「%s」" % name)
+            self._refill_options()
+            return
+        sel = self.tree_options.selection()
+        if not sel:
+            self._hint("請先在清單中選擇要編輯的項目")
+            return
+        idx = self.tree_options.index(sel[0])
+        o = self.cfg["options"][idx]
+        self.opt_editing = idx
+        self._pending_delete = None
+        self.var_opt_name.set(o["name"])
+        self.var_opt_args.set(o["args"])
+        self.var_opt_engine.set(_engine_label(o.get("engine", "")))
+        self.btn_opt_edit.configure(text="儲存")
+        self._hint("正在編輯「%s」，完成後按「儲存」" % o["name"])
+        self.ent_opt_name.focus_set()
+        self.ent_opt_name.select_range(0, "end")
+
+    def on_option_delete(self):
+        """刪除（免彈窗）：第一次按 → 左側提示確認；同一列再按一次 → 真的刪除。"""
+        sel = self.tree_options.selection()
+        if not sel:
+            self._hint("請先在清單中選擇要刪除的項目")
+            return
+        idx = self.tree_options.index(sel[0])
+        o = self.cfg["options"][idx]
+        if self._pending_delete != idx:
+            self._pending_delete = idx
+            self._hint("再按一次「刪除」確定刪除「%s」" % o["name"])
+            return
+        self._set_args(parsing.ArgsText.remove(self.var_args.get(), o["args"]))
+        del self.cfg["options"][idx]
+        self._save_cfg()
+        self._pending_delete = None
+        if self.opt_editing is not None:
+            if self.opt_editing == idx:
+                self._exit_edit_mode()
+                self.var_opt_name.set("")
+                self.var_opt_args.set("")
+            elif self.opt_editing > idx:
+                self.opt_editing -= 1          # 前面少一項，編輯目標索引前移
+        self._hint("已刪除「%s」" % o["name"])
+        self._refill_options()
 
     # ================================================== 分頁 3：下載日誌
 
@@ -270,59 +823,387 @@ class App:
         self.txt_log.delete("1.0", "end")
         self.txt_log.configure(state="disabled")
 
+    # ================================================== 連結 / 參數列變動
+
+    # 成對包覆引號（含貼上常見的智慧引號）
+    _QUOTE_PAIRS = (("\"", "\""), ("'", "'"), ("\u201c", "\u201d"), ("\u2018", "\u2019"))
+
+    @staticmethod
+    def _path_candidates(text):
+        """路徑容錯候選（原樣優先）：原樣 → 逐層剝成對引號 → 反斜線反轉義（\\→\）。
+        正反斜線 Windows API 本就通吃，不互換；只產生候選、由呼叫端依序嘗試，
+        所以正常路徑（含 UNC 開頭 \\server\\share）不會被誤改，
+        而 JSON/Python 字串轉義出的雙反斜線會在反轉義候選命中。"""
+        out = []
+        seen = set()
+
+        def add(s):
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+
+        t = (text or "").strip()
+        add(t)
+        q = t
+        while len(q) >= 2 and (q[0], q[-1]) in App._QUOTE_PAIRS:
+            q = q[1:-1].strip()
+            add(q)
+        for c in list(out):                    # 每個候選再派生反轉義版本（\\→\）
+            add(c.replace("\\\\", "\\"))
+        return out
+
+    def links_file(self):
+        """連結框內容是清單檔路徑 → 回傳實際存在的路徑（容錯：引號 / 雙反斜線）；
+        不是檔案 → None。"""
+        for c in self._path_candidates(self.var_links.get()):
+            if os.path.isfile(c):
+                return c
+        return None
+
+    def urls(self):
+        """單行連結框的解析：內容是存在的檔案路徑（如 C:/path/to/files.txt）
+        → 讀檔內的連結清單；否則直接當連結字串解析（可空白分隔多個）。
+        被引號包住的整段連結也先剝引號再試。
+        結果備忘（連結框每敲一鍵、收尾比對都會叫這裡，不能每次重讀檔）：
+        清單檔以 (路徑, mtime, 大小) 為鍵——檔案換內容自動失效；
+        直接解析以輸入文字為鍵（純函數，永不過期）。讀檔失敗記進 _urls_err。"""
+        text = self.var_links.get()
+        p = self.links_file()
+        if p:
+            key = None
+            try:
+                st = os.stat(p)
+                key = (p, st.st_mtime_ns, st.st_size)
+            except OSError:
+                pass
+            if key is not None and self._urls_memo[0] == key:
+                self._urls_err = self._urls_memo[2]
+                return self._urls_memo[1]
+            try:
+                with open(p, "r", encoding="utf-8-sig", errors="replace") as f:
+                    res, err = parsing.parse_urls(f.read()), ""
+            except OSError as ex:
+                res, err = [], "無法讀取清單檔：%s" % ex
+            if key is not None:
+                self._urls_memo = (key, res, err)
+            self._urls_err = err
+            return res
+        if self._urls_memo[0] == text:
+            self._urls_err = self._urls_memo[2]
+            return self._urls_memo[1]
+        for c in self._path_candidates(text):
+            res = parsing.parse_urls(c)
+            if res:
+                self._urls_memo, self._urls_err = (text, res, ""), ""
+                return res
+        self._urls_memo, self._urls_err = (text, [], ""), ""
+        return []
+
+    def first_link(self):
+        u = self.urls()
+        return u[0] if u else ""
+
+    def single_link(self):
+        """可列清單的來源連結：單行直接輸入且恰好一個連結才回傳它；
+        清單檔路徑、多行內容、多連結、空輸入一律回 ""（與 on_load_list 同一門檻）。"""
+        text = self.var_links.get().strip()
+        if not text or "\n" in text or "\r" in text or self.links_file():
+            return ""
+        urls = self.urls()
+        return urls[0] if len(urls) == 1 else ""
+
+    def _on_links_modified(self, *_):
+        """StringVar 的 write 回呼：來源連結變了 → 清單作廢、移除 --select-file；
+        下載確認情境一併作廢。沒載入任何清單時走輕量路徑——不解析連結
+        （urls() 會打磁碟），只同步欄位與清 aria2c 殘留的 --select-file。"""
+        self._dl_confirm = None
+        if not self.fmt_items and not self.fmt_source:
+            a = self.var_args.get()
+            if parsing.ArgsText.get_select_file(a):
+                self._set_args(parsing.ArgsText.set_select_file(a, ""))
+            self._fmt_columns_for_engine()
+            return
+        if self.first_link() != self.fmt_source:
+            self._reset_formats()
+
+    def _set_args(self, text):
+        """程式改參數列（防護回呼；使用者手改不走這裡）。
+        參數語意變了 → 下載確認情境作廢（下次下載重新評估）。"""
+        self._dl_confirm = None
+        self._updating = True
+        try:
+            self.var_args.set(text)
+        finally:
+            self._updating = False
+
+    def _on_args_changed(self, *_):
+        """使用者手改參數列：格式清單高亮與參數管理高亮同步跟著變
+        （參數管理只換高亮 tag，不重建表格）；下載確認情境一併作廢。"""
+        if self._updating:
+            return
+        self._dl_confirm = None
+        if self.fmt_items:
+            if self.fmt_magnet:
+                want = {str(n) for n in parsing.ArgsText.expand_selection(
+                    parsing.ArgsText.get_select_file(self.var_args.get()))}
+            else:
+                want = {c for c in parsing.ArgsText.get_format(self.var_args.get()).split("+") if c}
+            self.fmt_codes = {it.code for it in self.fmt_items if it.code in want}
+            self._refresh_fmt_selection()
+        self._refresh_option_tags()
+
+    def on_engine_change(self):
+        """引擎切換：存回 config、清格式清單與 --select-file；
+        欄位依引擎重設（aria2c → 檔案/大小、yt-dlp → 格式表九欄）。
+        不自動抓清單——要列什麼一律手按「載入清單」。"""
+        self.cfg["engine"] = self.var_engine.get()
+        self._save_cfg()
+        self._reset_formats()
+
+    # ================================================== 下載執行（一次一個任務）
+
+    def on_download(self):
+        if self.job is not None:        # 下載中 → 這顆按鈕就是「取消」
+            self._cancelling = True
+            self._set_status("正在取消…", theme.DIM)
+            self.job.cancel()           # taskkill /PID <pid> /T /F 收整棵行程樹
+            return
+        engine = self.var_engine.get()
+        exe = self.tools.get("ytdlp" if engine == config.ENGINE_YTDLP else "aria2c")
+        if not exe:
+            self._set_status("選取的引擎不可用", theme.ERR)
+            return
+        urls = self.urls()
+        if not urls:
+            if self._urls_err:                     # 指了清單檔卻讀不了：講清楚，不只說「請先輸入」
+                self._set_status(self._urls_err, theme.ERR)
+                self.log("✖ " + self._urls_err)
+            else:
+                self._set_status("請先輸入連結或清單檔路徑", theme.ERR)
+            return
+        args = parsing.ArgsText.norm(self.var_args.get())
+
+        # 需確認的情境：第一次按下 → 狀態列提示，再按一次才真的開始（免彈窗）
+        confirm = None
+        if engine == config.ENGINE_YTDLP:
+            # 合併 / 轉檔需要 ffmpeg：缺裝時提示確認（防呆）
+            fmt = parsing.ArgsText.get_format(args)
+            needs = ("+" in fmt or re.search(
+                r"(^|\s)(-x|--extract-audio|--merge-output-format|--recode-video"
+                r"|--embed-thumbnail)(\s|$)", args) is not None)
+            if needs and not self.tools.get("ffmpeg"):
+                confirm = ("ffmpeg",
+                           "未偵測到 ffmpeg，合併/轉檔可能失敗；再按一次「下載」繼續")
+        elif (parsing.ArgsText.get_select_file(args)
+                and sum(1 for u in urls if magnet.is_magnet(u)) > 1):
+            # --select-file 是全域選項，會套用到 -i 檔內每一個 BT 下載
+            confirm = ("select-file",
+                       "--select-file 會套用到所有磁力連結；再按一次「下載」繼續")
+        if confirm and self._dl_confirm != confirm[0]:
+            self._dl_confirm = confirm[0]
+            self._set_status(confirm[1], theme.ERR)
+            return
+        self._dl_confirm = None
+
+        out_dir = self.save_path()
+        if out_dir is None:            # 欄位有字但不是絕對路徑 → 擋下（不靜默用舊位置）
+            self._set_status("「%s」不是絕對路徑，已中止下載"
+                             % self.var_outdir.get().strip(), theme.ERR)
+            return
+        if not out_dir:
+            self._set_status(MSG_NO_OUTDIR, theme.ERR)
+            return
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+        except OSError as ex:
+            self._set_status("無法建立下載資料夾，已中止（詳見下載日誌）", theme.ERR)
+            self.log("✖ 無法建立下載資料夾：%s\n  %s" % (out_dir, ex))
+            return
+
+        # 磁力若已有快取 .torrent → 直接換成檔案路徑交給 aria2c（省去再等 DHT）
+        dl_urls = (runner.apply_torrent_cache(urls, self.torrent_cache)
+                   if engine == config.ENGINE_ARIA2 else urls)
+        try:
+            batch = parsing.write_batch_file(dl_urls)
+        except OSError as ex:
+            self._set_status("無法建立連結清單暫存檔（詳見下載日誌）", theme.ERR)
+            self.log("✖ 無法建立連結清單暫存檔：%s" % ex)
+            return
+        try:
+            argv = runner.build_cmd(engine, exe, args, out_dir, batch)
+        except ValueError as ex:
+            try:
+                os.remove(batch)
+            except OSError:
+                pass
+            self._set_status(str(ex), theme.ERR)
+            return
+
+        job = runner.DownloadJob(argv)
+        if not job.start():
+            try:
+                os.remove(batch)
+            except OSError:
+                pass
+            self._set_status("無法啟動 %s" % exe, theme.ERR)
+            return
+        self.job = job
+        self._batch_file = batch
+        self._cancelling = False
+        self.btn_download.configure(text="取消")
+        self._set_status("下載中…", theme.DIM)
+        self.log("▶ " + " ".join(argv))
+        self._poll_job()
+
+    def _poll_job(self):
+        """輪詢 DownloadJob 的事件 queue（\\n → 日誌、\\r → 底部狀態列）。"""
+        self._cancel_poll()             # 手動叫起時取消排程中的計時器；計時器自己觸發時是 no-op
+        job = self.job
+        if job is None:
+            return
+        try:
+            while True:
+                kind, val = job.queue.get_nowait()
+                if kind == "line":
+                    self.log(val)
+                elif kind == "status":
+                    self._set_status(val, theme.DIM)
+                elif kind == "done":
+                    self._job_done(val)
+                    return
+        except queue.Empty:
+            pass
+        self._poll_after = self.root.after(POLL_MS, self._poll_job)
+
+    def _cancel_poll(self):
+        """取消排程中的輪詢計時器（結束/取消/關窗時；避免殘留 after 觸發已销毀視窗）。"""
+        if self._poll_after is not None:
+            try:
+                self.root.after_cancel(self._poll_after)
+            except tk.TclError:
+                pass
+            self._poll_after = None
+
+    def _job_done(self, code):
+        """結束（含取消）：收尾狀態列綠/紅、恢復按鈕、刪該次 batch 暫存檔。"""
+        self._cancel_poll()
+        self.job = None
+        batch, self._batch_file = self._batch_file, None
+        if batch:
+            try:
+                os.remove(batch)
+            except OSError:
+                pass
+        cancelled, self._cancelling = self._cancelling, False
+        self.btn_download.configure(text="下載")
+        if cancelled:
+            self._set_status("已取消", theme.DIM)
+            self.log("■ 已取消")
+        elif code == 0:
+            self._set_status("下載完成", theme.OK)
+            self.log("■ 下載完成")
+        else:
+            self._set_status("下載失敗（結束碼 %s）" % code, theme.ERR)
+            self.log("■ 下載失敗（結束碼 %s）" % code)
+
+    def _set_status(self, text, color):
+        self.var_status.set(text)
+        self.lbl_status.configure(fg=color)
+
     # ================================================== 純本地動作
 
     def on_open_folder(self):
         """開啟下載資料夾（使用者主動要求的總管動作；不存在則先建立）。"""
-        self.save_path()
-        path = config.resolve_output_dir(self.cfg)
+        path = self.save_path()
+        if path is None:              # 欄位有字但不是絕對路徑 → 不開营幕後的舊位置
+            self._set_status("「%s」不是絕對路徑，無法開啟"
+                             % self.var_outdir.get().strip(), theme.ERR)
+            return
+        if not path:
+            self._set_status(MSG_NO_OUTDIR, theme.ERR)
+            return
         try:
             os.makedirs(path, exist_ok=True)
             os.startfile(path)
         except OSError as ex:
-            messagebox.showerror("媒體下載器", "無法開啟資料夾：\n%s" % ex)
+            self._set_status("無法開啟資料夾（詳見下載日誌）", theme.ERR)
+            self.log("✖ 無法開啟資料夾：%s\n  %s" % (path, ex))
 
-    def save_path(self):
-        """路徑有變動時存回 config.json。"""
-        t = self.var_outdir.get().strip()
-        if t == self.cfg.get("output_dir", ""):
+    def on_fill_default_outdir(self):
+        """「預設」：把位置填成系統 Downloads 並直接存回 config
+        （空欄位雖然也會 fallback 到這裡，按了就是明確設定，欄位與狀態列都看得到）。"""
+        p = config.default_output_dir()
+        self.var_outdir.set(p)
+        if (self.cfg.get("output_dir") or "") != p:
+            self.cfg["output_dir"] = p
+            self._save_cfg()
+        self._set_status("已儲存下載位置：%s" % p, theme.DIM)
+
+    def _on_outdir_return(self, _event=None):
+        """Enter = 按「儲存」；回 "break" 擋掉 Tk 預設（事件不再往下游傳）。"""
+        self.on_save_path()
+        return "break"
+
+    def on_save_path(self):
+        """位置「儲存」（按鈕 / Enter）：絕對路徑或空才收；相對名稱提示擋下；
+        存回 config 並在狀態列回報實際生效位置。"""
+        raw = self.var_outdir.get().strip()
+        t = config.parse_output_dir(raw)
+        if t is None:                                  # 相對名稱 → 擋下
+            self._set_status("「%s」不是絕對路徑，已忽略" % raw, theme.ERR)
+            return
+        if t == (self.cfg.get("output_dir") or ""):
+            self._set_status("位置未變更", theme.DIM)
             return
         self.cfg["output_dir"] = t
         self._save_cfg()
+        if t:
+            self._set_status("已儲存下載位置：%s" % t, theme.DIM)
+        else:
+            self._set_status("已儲存：位置未設定（下載前請設定或按「預設」）", theme.DIM)
+
+    def save_path(self):
+        """路徑確認（下載 / 開啟資料夾 / 關窗）：欄位内容合法就同步存回 config；
+        不動顯示（欄位只顯示使用者輸入或已存值，不自動填預設路徑）。
+        回傳實際生效的下載位置（"" = 未設定；欄位空 → 回 cfg 的生效值，
+        config 可能被手改成相對路徑，那種回 None 擋下）；欄位有字但不合法
+        （相對路徑）→ 回 None 且 cfg 不動——下載 / 開啟資料夾會擋下提示，
+        不靜默改用营幕後的舊位置（欄位寫什麼就必須是什麼）。"""
+        raw = self.var_outdir.get()
+        t = config.parse_output_dir(raw)
+        if raw.strip() and t is None:      # 有字但不是絕對路徑：不採用也不覆蓋
+            return None
+        if t is not None:
+            if t != (self.cfg.get("output_dir") or ""):
+                self.cfg["output_dir"] = t
+                self._save_cfg()
+            return t
+        return config.parse_output_dir(self.cfg.get("output_dir") or "")
 
     def on_close(self):
-        """關窗前：先存路徑（階段 3 另須先取消任務並清 %TEMP% 暫存夾）。"""
+        """關窗前：先收下載行程樹、取消輪詢、刪 %TEMP% 暫存夾、存路徑。"""
+        self._cancel_poll()
+        if self.job is not None:
+            self.job.cancel()
         self.save_path()
+        shutil.rmtree(self._temp_root, ignore_errors=True)
         self.root.destroy()
 
-    # ================================================== 階段 3 實作（stub）
+    # ================================================== 跨執行緒回主執行緒
 
-    def on_engine_change(self):
-        """引擎切換：目前只負責把選擇存回 config.json；
-        階段 3 另須清格式清單與 --select-file。"""
-        self.cfg["engine"] = self.var_engine.get()
-        self._save_cfg()
+    def _post(self, fn):
+        """背景執行緒把 UI 更新排回主執行緒；關窗後的殘餘回呼靜默吞掉。
+        （主事件迴圈運行中跨執行緒 after 是安全的；mainloop 沒跑時的拒絕也吞掉）"""
+        try:
+            self.root.after(0, self._safe(fn))
+        except (tk.TclError, RuntimeError):
+            pass
 
-    def on_download(self):
-        """下載 / 取消分流（階段 3：DownloadJob + taskkill 取消）。"""
-        pass
-
-    def on_load_list(self):
-        """載入格式清單：yt-dlp -F 或磁力 + aria2c 的 TorrentInfo（階段 3）。"""
-        pass
-
-    def on_save_args(self):
-        """頂部「儲存」：跳到參數管理分頁並預填編輯列（階段 3）。"""
-        pass
-
-    def on_option_add(self):
-        """新增選項（階段 3）。"""
-        pass
-
-    def on_option_edit(self):
-        """選中列進入更新模式（階段 3）。"""
-        pass
-
-    def on_option_delete(self):
-        """刪除選中列（階段 3）。"""
-        pass
+    @staticmethod
+    def _safe(fn):
+        def run():
+            try:
+                fn()
+            except tk.TclError:
+                pass
+        return run

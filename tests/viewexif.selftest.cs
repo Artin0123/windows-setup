@@ -1,4 +1,4 @@
-// test/viewexif.selftest.cs — viewexif 的純函數自我測試（開發用，可選檔）
+// tests/viewexif.selftest.cs — viewexif 的純函數自我測試（開發用，可選檔）
 //
 // 編譯：csc-build.cmd test/viewexif.selftest.cs viewexif.cs
 //       （測試檔必須放第一個：檔內的 csc-variant 行會帶出 SELFTEST 定義，
