@@ -1,8 +1,10 @@
 # media-downloader Tkinter 重寫計畫（最終極簡定稿）
 
-> 狀態：實作中（階段 1：純邏輯 4 檔 + 60 項單元測試全綠、紀律檢查零結果；
-> 階段 2：theme.py / gui.py 深色骨架 / main.py 完成並通過建構煙霧測試與畫面深色驗證。
-> 下一步：階段 3 接通互動與下載執行。）
+> 狀態：實作中（階段 1：純邏輯 4 檔 + 60 項單元測試全綠；
+> 階段 2：theme.py / gui.py 深色骨架 / main.py 完成；
+> 階段 3：互動、非同步任務與下載執行完成（83 項測試全綠 + 真機 yt-dlp / 磁力
+> 端到端煙霧測試 PASS：格式列表 24 種、下載管線完成、磁力 100 檔含快取與暫存清理）。
+> 下一步：階段 4 圖示建置、C# 啟動器與驗收。）
 > 前置計畫：`docs/media-downloader-plan.md`（C# WinForms 版，已完成）。
 
 核心原則：**零第三方依賴（純 Python 3 標準庫、不需 venv）；保留完整雙引擎能力（yt-dlp 影音 + aria2c 直鏈批量與磁力挑檔）；只做標準深色配色，不做圓角與自繪控制項；徹底去蕪存菁，不留歷史相容與冗餘功能**。
@@ -96,7 +98,8 @@ tests/
 
 ### 1.5 單元測試規劃（`tests/test_media_downloader.py`）
 
-跑法（在倉庫根目錄下）：`python -m unittest discover -s tests -v`（測試檔頂部自動將 `media-downloader/` 加入 `sys.path`，直接執行 `python tests/test_media_downloader.py` 亦可）。
+跑法（在倉庫根目錄下）：`python -m unittest discover -s tests -v`（測試檔頂部自動將 `media-downloader/` 加入 `sys.path`，直接執行 `python tests/test_media_downloader.py` 亦可）。預設全程零子行程、零視窗事件（GUI 測試的視窗在 `tk.Tk()` 後立即 withdraw；捲軸「顯示」分支以純邏輯 `theme.scrollbar_visible` 驗證，不映射視窗）；需要真實 spawn 子行程的 runner 測試設 `MD_PROC_TESTS=1` 才跑。
+端對端煙霧（`tests/test_e2e_smoke.py`）：設 `MD_E2E_TESTS=1` 才跑，需真實工具（aria2c 三項用本機 loopback 伺服器、不對外連網；yt-dlp 兩項與磁力一項需外網）——真引擎拉取/下載/取消收行程樹/快取命中不連網/關窗清暫存夾全鏈驗證，逾時自帶彈窗與日誌尾現場。
 
 | 測試組 | 對象模組 | 涵蓋案例 |
 |---|---|---|
