@@ -244,13 +244,26 @@ namespace RcloneOperator
             if (raw.StartsWith("\"") || raw.EndsWith("\""))
             {
                 _updatingPath = true;
-                box.Text = clean;
-                box.SelectionStart = clean.Length;
-                _updatingPath = false;
+                try
+                {
+                    box.Text = clean;
+                    box.SelectionStart = clean.Length;
+                }
+                finally { _updatingPath = false; }
             }
-            _cfg.DownloadDir = RcloneCore.CleanPath(_txtDownload.Text);
-            _cfg.UploadDir = RcloneCore.CleanPath(_txtUpload.Text);
-            _cfg.Save();
+
+            bool changed = false;
+            string dl = RcloneCore.CleanPath(_txtDownload.Text);
+            char d;
+            if ((dl.Length == 0 || RcloneCore.TryGetDrive(RcloneCore.Expand(dl), out d)) && dl != _cfg.DownloadDir)
+            { _cfg.DownloadDir = dl; changed = true; }
+
+            string ul = RcloneCore.CleanPath(_txtUpload.Text);
+            char rd = _cfg.RemoteDriveChar();
+            if ((ul.Length == 0 || (RcloneCore.TryGetDrive(RcloneCore.Expand(ul), out d) && (rd == '\0' || d == rd))) && ul != _cfg.UploadDir)
+            { _cfg.UploadDir = ul; changed = true; }
+
+            if (changed) _cfg.Save();
         }
 
         private void PickDownloadDir()
