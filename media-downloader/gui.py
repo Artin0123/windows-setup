@@ -226,6 +226,7 @@ class App:
         self._cancelling = False
         self._loading = False  # 格式清單載入中
         self._updating = False  # 程式改參數列時的回呼防護
+        self._updating_outdir = False  # 程式正規化位置欄時的回呼防護
         self.opt_editing = None  # 參數管理編輯中的選項索引（更新模式）
         self._undo_del = None  # 剛刪除可復原的選項 (idx, item, was_on)：
         # 按「復原」救回；再刪即換成最新的
@@ -291,28 +292,24 @@ class App:
         self.ent_args = theme.dark_entry(argsrow, textvariable=self.var_args)
         self.ent_args.grid(row=0, column=1, sticky="nsew")
 
-        # ----- 路徑列（未設定 = 空 = 系統 Downloads；有「儲存」按鈕明確確認）
+        # ----- 路徑列（未設定 = 空 = 系統 Downloads；文字變化即自動儲存）
         ttk.Label(root, text="位置").grid(
             row=3, column=0, sticky="w", padx=(EDGE, GAP), pady=(0, GAP)
         )
         self.var_outdir = tk.StringVar(value=(self.cfg.get("output_dir") or "").strip())
+        self.var_outdir.trace_add("write", self._on_outdir_changed)
         self.ent_outdir = theme.dark_entry(root, textvariable=self.var_outdir)
         self.ent_outdir.grid(row=3, column=1, sticky="nsew", pady=(0, GAP))
-        self.ent_outdir.bind("<Return>", self._on_outdir_return)
         outbtns = ttk.Frame(root)
         outbtns.grid(row=3, column=2, sticky="e", padx=(GAP, EDGE), pady=(0, GAP))
-        self.btn_save_outdir = ttk.Button(
-            outbtns, text="儲存", command=self.on_save_path
-        )
-        self.btn_save_outdir.grid(row=0, column=0, padx=(0, GAP))
         self.btn_choose_outdir = ttk.Button(
             outbtns, text="選擇位置", command=self.on_choose_outdir
         )
-        self.btn_choose_outdir.grid(row=0, column=1, padx=(0, GAP))
+        self.btn_choose_outdir.grid(row=0, column=0, padx=(0, GAP))
         self.btn_folder = ttk.Button(
             outbtns, text="開啟位置", command=self.on_open_folder
         )
-        self.btn_folder.grid(row=0, column=2)
+        self.btn_folder.grid(row=0, column=1)
 
         # ----- 3 分頁
         self.notebook = ttk.Notebook(root)
@@ -1430,7 +1427,7 @@ class App:
         path = self.save_path()
         if path is None:
             self._set_status(
-                "「%s」不是絕對路徑，%s"
+                "「%s」是無效路徑，%s"
                 % (self.var_outdir.get().strip(), reject_suffix),
                 theme.ERR,
             )
@@ -1453,8 +1450,7 @@ class App:
             self.log("無法開啟位置：%s\n  %s" % (path, ex))
 
     def on_choose_outdir(self):
-        """「選擇位置」：跳出資料夾選擇視窗，選好確定後寫回輸入框——
-        只填欄位不存檔，確認與其他欄位一致：一律走「儲存」按鈕 / Enter。"""
+        """「選擇位置」：跳出資料夾選擇視窗，選好確定後寫回輸入框並自動儲存。"""
         cur = config.parse_output_dir(self.var_outdir.get())
         if not cur or not os.path.isdir(cur):
             cur = config.parse_output_dir(self.cfg.get("output_dir") or "")
@@ -1470,34 +1466,38 @@ class App:
             return
         p = os.path.normpath(chosen)
         self.var_outdir.set(p)
-        self._set_status("已選擇位置，按「儲存」確認：%s" % p, theme.DIM)
+        self._set_status("已儲存下載位置：%s" % p, theme.DIM)
 
-    def _on_outdir_return(self, _event=None):
-        """Enter = 按「儲存」；回 "break" 止住 Tk 的後續預設處理。"""
-        self.on_save_path()
-        return "break"
+    @staticmethod
+    def _clean_outdir_display(raw):
+        """顯示正規化：有頭尾引號時剝除引號與外圍空白，並將正斜線 / 轉為反斜線 \\。"""
+        s = raw
+        stripped = s.strip()
+        if stripped.startswith(('"', "'")) or stripped.endswith(('"', "'")):
+            s = stripped
+            while s and s[0] in ('"', "'"):
+                s = s[1:]
+            while s and s[-1] in ('"', "'"):
+                s = s[:-1]
+            s = s.strip()
+        return s.replace("/", "\\")
 
-    def on_save_path(self):
-        """位置「儲存」（按鈕 / Enter）：絕對路徑或空才收；相對名稱提示擋下；
-        存回 config 並在狀態列回報實際生效位置。"""
-        raw = self.var_outdir.get().strip()
-        t = config.parse_output_dir(raw)
-        if t is None:  # 相對名稱 → 擋下
-            self._set_status("「%s」不是絕對路徑，已忽略" % raw, theme.ERR)
+    def _on_outdir_changed(self, *_):
+        """位置欄文字變動：自動剝除引號與轉換正斜線為檔案總管格式，並將合法路徑或空白自動存回 config。"""
+        if self._updating_outdir:
             return
-        if self.var_outdir.get() != t:
-            self.var_outdir.set(t)  # 清掉引號與多餘空白/斜線
-        if t == (self.cfg.get("output_dir") or ""):
-            self._set_status("位置未變更", theme.DIM)
-            return
-        self.cfg["output_dir"] = t
-        self._save_cfg()
-        if t:
-            self._set_status("已儲存下載位置：%s" % t, theme.DIM)
-        else:
-            self._set_status(
-                "已儲存：位置未設定（下載前請設定或按「選擇位置」）", theme.DIM
-            )
+        raw = self.var_outdir.get()
+        display = self._clean_outdir_display(raw)
+        if display != raw:
+            self._updating_outdir = True
+            try:
+                pos = self.ent_outdir.index("insert")
+                has_quotes = raw.strip().startswith(('"', "'")) or raw.strip().endswith(('"', "'"))
+                self.var_outdir.set(display)
+                self.ent_outdir.icursor("end" if has_quotes else min(len(display), pos))
+            finally:
+                self._updating_outdir = False
+        self.save_path()
 
     def save_path(self):
         """路徑確認（下載 / 開啓位置 / 關窗）：欄位内容合法就同步存回 config；
