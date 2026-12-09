@@ -1110,81 +1110,78 @@ class GuiStage3Tests(unittest.TestCase):
                          {"name": "僅最佳音訊", "args": "-f bestaudio"})
 
     def test_choose_outdir_button(self):
-        """「選擇位置」：跳出資料夾選擇視窗，取消不動；確定寫回輸入框不自動存檔；確認仍走「儲存」。"""
+        """「選擇位置」：跳出資料夾選擇視窗，取消不動；確定寫回輸入框並自動儲存。"""
         app = self.make_app()
         self.assertIsNotNone(app.btn_choose_outdir)
         self.assertEqual(app.btn_choose_outdir.cget("text"), "選擇位置")
+        self.assertFalse(hasattr(app, "btn_save_outdir"))
+        self.assertFalse(hasattr(app, "on_save_path"))
         self.assertFalse(hasattr(app, "btn_default_outdir"))
         self.assertFalse(hasattr(app, "on_fill_default_outdir"))
         app.var_outdir.set("D:\\舊的")
-        app.cfg["output_dir"] = "D:\\舊的"
+        self.assertEqual(app.cfg["output_dir"], "D:\\舊的")
         # 取消：欄位與設定都不動
         with mock.patch.object(self.gui.filedialog, "askdirectory", return_value="") as ask:
             app.on_choose_outdir()
             ask.assert_called_once()
         self.assertEqual(app.var_outdir.get(), "D:\\舊的")
         self.assertEqual(app.cfg["output_dir"], "D:\\舊的")
-        # 確定：正規化寫回輸入框，尚未存檔
+        # 確定：正規化寫回輸入框並自動存檔
         picked = "C:/Users/test/Videos"
         expected = os.path.normpath(picked)
         with mock.patch.object(self.gui.filedialog, "askdirectory", return_value=picked) as ask:
             app.on_choose_outdir()
             ask.assert_called_once()
         self.assertEqual(app.var_outdir.get(), expected)
-        self.assertEqual(app.cfg["output_dir"], "D:\\舊的")
-        self.assertIn("已選擇位置", app.var_status.get())
-        app.on_save_path()                                  # 「儲存」才真正寫入
         self.assertEqual(app.cfg["output_dir"], expected)
         self.assertIn("已儲存", app.var_status.get())
 
-    def test_output_dir_save_button_semantics(self):
-        """位置欄：未設定就空著（不自動填預設路徑）；「儲存」按鈕 / Enter 才確認；
-        相對名稱擋下；清空＋儲存＝回未設定。"""
+    def test_output_dir_autosave_semantics(self):
+        """位置欄：未設定就空著（不自動填預設路徑）；文字變化即自動儲存；
+        相對名稱不覆蓋 cfg；清空＝回未設定。"""
         app = self.make_app()
-        default = os.path.join(os.path.expanduser("~"), "Downloads")
         self.assertEqual(app.var_outdir.get(), "")      # 不自動填預設路徑
         self.assertEqual(config.parse_output_dir(app.cfg.get("output_dir") or ""),
                          "")                            # 空未設定：不再 fallback
-        self.assertIsNotNone(app.btn_save_outdir)          # 有儲存按鈕
-        self.assertTrue(app.ent_outdir.bind("<Return>"))  # Enter 同效
-        self.assertFalse(app.ent_outdir.bind("<FocusOut>"))   # 焦點離開不自動動作
-        # 絕對路徑 + 儲存 → 存回，狀態列回報實際生效位置
+        self.assertFalse(hasattr(app, "btn_save_outdir"))  # 已移除儲存按鈕
+        self.assertFalse(app.ent_outdir.bind("<Return>"))
+        # 絕對路徑 → 文字變化自動存回
         app.var_outdir.set("D:\\自訂下載")
-        app.on_save_path()
         self.assertEqual(app.cfg["output_dir"], "D:\\自訂下載")
-        self.assertIn("已儲存", app.var_status.get())
-        self.assertIn("D:\\自訂下載", app.var_status.get())
-        # 相對名稱 → 擋下：cfg 不動、欄位不動、狀態列提示
+        # 帶引號 → 自動移除引號並更新顯示與設定
+        app.var_outdir.set(r'"C:\Users\artin\Downloads\Rclone"')
+        self.assertEqual(app.var_outdir.get(), r"C:\Users\artin\Downloads\Rclone")
+        self.assertEqual(app.cfg["output_dir"], r"C:\Users\artin\Downloads\Rclone")
+        # 正斜線 → 顯示與設定皆轉為檔案總管反斜線路徑
+        app.var_outdir.set("C:/Users/artin/Downloads/Rclone")
+        self.assertEqual(app.var_outdir.get(), r"C:\Users\artin\Downloads\Rclone")
+        self.assertEqual(app.cfg["output_dir"], r"C:\Users\artin\Downloads\Rclone")
+        # 引號 + 正斜線 + 外圍空白 → 一併正規化
+        app.var_outdir.set('  "D:/Media/Test"  ')
+        self.assertEqual(app.var_outdir.get(), r"D:\Media\Test")
+        self.assertEqual(app.cfg["output_dir"], r"D:\Media\Test")
+        # 相對名稱 → 不覆蓋 cfg，欄位留著可以繼續輸入
         app.var_outdir.set("R")
-        app.on_save_path()
-        self.assertEqual(app.cfg["output_dir"], "D:\\自訂下載")
-        self.assertEqual(app.var_outdir.get(), "R")         # 使用者的輸入留著可以改
-        self.assertIn("不是絕對路徑", app.var_status.get())
-        # 清空 + 儲存 → 回未設定（下載前會被提示設定）
+        self.assertEqual(app.cfg["output_dir"], r"D:\Media\Test")
+        self.assertEqual(app.var_outdir.get(), "R")
+        # 清空 → 自動存成未設定（下載前會被提示設定）
         app.var_outdir.set("")
-        app.on_save_path()
         self.assertEqual(app.cfg["output_dir"], "")
-        self.assertIn("未設定", app.var_status.get())
         self.assertEqual(app.var_outdir.get(), "")         # 不自動跳出路徑
-        # 下載 / 關窗時欄位内容仍會同步存（不怕忘記按儲存）
-        app.var_outdir.set("E:\\dl")
-        app.save_path()
-        self.assertEqual(app.cfg["output_dir"], "E:\\dl")
 
     def test_download_blocked_on_invalid_outdir_field(self):
         """位置欄有字但不是絕對路徑 → 下載/開啟擋下提示，不靜默用营幕後的舊位置。"""
         app = self.make_app(links="https://a.com/1")
-        app.var_outdir.set("D:\\dl")
-        app.on_save_path()                          # 先存一個合法位置
+        app.var_outdir.set("D:\\dl")                 # 文字變化自動存好合法位置
         self.assertEqual(app.cfg["output_dir"], "D:\\dl")
         app.var_outdir.set("R")                     # 欄位改成相對路徑
         with mock.patch.object(runner, "DownloadJob") as job_cls:
             app.on_download()
             job_cls.assert_not_called()
-        self.assertIn("不是絕對路徑", app.var_status.get())
+        self.assertIn("無效路徑", app.var_status.get())
         self.assertEqual(app.cfg["output_dir"], "D:\\dl")    # cfg 不被蓋
         app.on_open_folder()
-        self.assertIn("不是絕對路徑", app.var_status.get())
+        self.assertIn("無效路徑", app.var_status.get())
 
     def test_list_discarded_when_second_link_appended(self):
         """載入等待期間多貼一個連結 → 收尾門檻（single_link）攔下，結果丟棄。"""
