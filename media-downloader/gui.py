@@ -18,7 +18,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 from collections import deque
-from tkinter import ttk
+from tkinter import filedialog, ttk
 
 import config
 import magnet
@@ -59,7 +59,7 @@ COL_PAD = theme.px(
 COL_MIN = theme.px(60)  # 自動欄寬下限（避免空欄塌成一線）
 ERR_TAIL_CHARS = 900  # 失敗訊息只引尾端 N 字（夠看到原因、不淹沒日誌）
 MSG_NO_OUTDIR = (
-    "位置未設定：請輸入下載位置或按「填入預設」"  # 下載 / 開啓位置同一套文案
+    "位置未設定：請輸入下載位置或按「選擇位置」"  # 下載 / 開啓位置同一套文案
 )
 # 這些選項會觸發合併 / 轉檔（缺 ffmpeg 時下載前需確認；token 級判定，
 # 引號內的值不誤中——不再對原始字串掃 regex）
@@ -305,10 +305,10 @@ class App:
             outbtns, text="儲存", command=self.on_save_path
         )
         self.btn_save_outdir.grid(row=0, column=0, padx=(0, GAP))
-        self.btn_default_outdir = ttk.Button(
-            outbtns, text="填入預設", command=self.on_fill_default_outdir
+        self.btn_choose_outdir = ttk.Button(
+            outbtns, text="選擇位置", command=self.on_choose_outdir
         )
-        self.btn_default_outdir.grid(row=0, column=1, padx=(0, GAP))
+        self.btn_choose_outdir.grid(row=0, column=1, padx=(0, GAP))
         self.btn_folder = ttk.Button(
             outbtns, text="開啟位置", command=self.on_open_folder
         )
@@ -1452,12 +1452,25 @@ class App:
             self._set_status("無法開啟位置（詳見下載日誌）", theme.ERR)
             self.log("無法開啟位置：%s\n  %s" % (path, ex))
 
-    def on_fill_default_outdir(self):
-        """「填入預設」：把位置欄填成系統 Downloads——只填欄位不存檔，
-        確認與其他欄位一致：一律走「儲存」按鈕 / Enter。"""
-        p = config.default_output_dir()
+    def on_choose_outdir(self):
+        """「選擇位置」：跳出資料夾選擇視窗，選好確定後寫回輸入框——
+        只填欄位不存檔，確認與其他欄位一致：一律走「儲存」按鈕 / Enter。"""
+        cur = config.parse_output_dir(self.var_outdir.get())
+        if not cur or not os.path.isdir(cur):
+            cur = config.parse_output_dir(self.cfg.get("output_dir") or "")
+        if not cur or not os.path.isdir(cur):
+            d = config.default_output_dir()
+            cur = d if os.path.isdir(d) else os.path.expanduser("~")
+        chosen = filedialog.askdirectory(
+            parent=self.root,
+            title="選擇下載位置",
+            initialdir=cur,
+        )
+        if not chosen:
+            return
+        p = os.path.normpath(chosen)
         self.var_outdir.set(p)
-        self._set_status("已填入預設位置，按「儲存」確認：%s" % p, theme.DIM)
+        self._set_status("已選擇位置，按「儲存」確認：%s" % p, theme.DIM)
 
     def _on_outdir_return(self, _event=None):
         """Enter = 按「儲存」；回 "break" 止住 Tk 的後續預設處理。"""
@@ -1483,7 +1496,7 @@ class App:
             self._set_status("已儲存下載位置：%s" % t, theme.DIM)
         else:
             self._set_status(
-                "已儲存：位置未設定（下載前請設定或按「填入預設」）", theme.DIM
+                "已儲存：位置未設定（下載前請設定或按「選擇位置」）", theme.DIM
             )
 
     def save_path(self):

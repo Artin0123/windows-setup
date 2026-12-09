@@ -921,7 +921,7 @@ class GuiAppTests(unittest.TestCase):
             if isinstance(w, ttk.Button):
                 btns.append(w)
             stack.extend(w.winfo_children())
-        self.assertGreaterEqual(len(btns), 9)   # 下載/儲存/填入預設/開啓位置/載入
+        self.assertGreaterEqual(len(btns), 9)   # 下載/儲存/選擇位置/開啓位置/載入
         # 清單/新增/編輯/刪除/清除日誌
         self.assertEqual(len({b.winfo_reqwidth() for b in btns}), 1)
         self.assertEqual({str(b.cget("style")) or "TButton" for b in btns},
@@ -1109,21 +1109,32 @@ class GuiStage3Tests(unittest.TestCase):
         self.assertEqual(app2.cfg["options"][0],
                          {"name": "僅最佳音訊", "args": "-f bestaudio"})
 
-    def test_default_outdir_button(self):
-        """「填入預設」：只填欄位不存檔；確認仍走「儲存」；再按一次冪等。"""
+    def test_choose_outdir_button(self):
+        """「選擇位置」：跳出資料夾選擇視窗，取消不動；確定寫回輸入框不自動存檔；確認仍走「儲存」。"""
         app = self.make_app()
-        default = os.path.join(os.path.expanduser("~"), "Downloads")
-        self.assertIsNotNone(app.btn_default_outdir)
+        self.assertIsNotNone(app.btn_choose_outdir)
+        self.assertEqual(app.btn_choose_outdir.cget("text"), "選擇位置")
+        self.assertFalse(hasattr(app, "btn_default_outdir"))
+        self.assertFalse(hasattr(app, "on_fill_default_outdir"))
         app.var_outdir.set("D:\\舊的")
         app.cfg["output_dir"] = "D:\\舊的"
-        app.on_fill_default_outdir()
-        self.assertEqual(app.var_outdir.get(), default)     # 欄位填入預設路徑
-        self.assertEqual(app.cfg["output_dir"], "D:\\舊的")  # 没存檔：確認走「儲存」
-        self.assertIn("填入預設", app.var_status.get())
-        app.on_fill_default_outdir()                       # 再按一次：填欄位幂等
-        self.assertEqual(app.var_outdir.get(), default)
+        # 取消：欄位與設定都不動
+        with mock.patch.object(self.gui.filedialog, "askdirectory", return_value="") as ask:
+            app.on_choose_outdir()
+            ask.assert_called_once()
+        self.assertEqual(app.var_outdir.get(), "D:\\舊的")
+        self.assertEqual(app.cfg["output_dir"], "D:\\舊的")
+        # 確定：正規化寫回輸入框，尚未存檔
+        picked = "C:/Users/test/Videos"
+        expected = os.path.normpath(picked)
+        with mock.patch.object(self.gui.filedialog, "askdirectory", return_value=picked) as ask:
+            app.on_choose_outdir()
+            ask.assert_called_once()
+        self.assertEqual(app.var_outdir.get(), expected)
+        self.assertEqual(app.cfg["output_dir"], "D:\\舊的")
+        self.assertIn("已選擇位置", app.var_status.get())
         app.on_save_path()                                  # 「儲存」才真正寫入
-        self.assertEqual(app.cfg["output_dir"], default)
+        self.assertEqual(app.cfg["output_dir"], expected)
         self.assertIn("已儲存", app.var_status.get())
 
     def test_output_dir_save_button_semantics(self):
@@ -1872,8 +1883,10 @@ class GuiStage3Tests(unittest.TestCase):
         # 開啟位置同樣提示
         app.on_open_folder()
         self.assertIn("位置未設定", app.var_status.get())
-        # 按了「預設」之後就能下載
-        app.on_fill_default_outdir()
+        # 透過「選擇位置」選好資料夾之後就能下載
+        chosen = os.path.join(os.path.expanduser("~"), "Downloads")
+        with mock.patch.object(self.gui.filedialog, "askdirectory", return_value=chosen):
+            app.on_choose_outdir()
 
         class FakeJob:
             def __init__(self, argv):
