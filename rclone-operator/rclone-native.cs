@@ -11,7 +11,6 @@ namespace RcloneOperator
 {
     internal static class NativeUi
     {
-        public const int WS_EX_COMPOSITED = 0x02000000;
         private const int WM_SETREDRAW = 0x000B;
 
         [DllImport("user32.dll")]
