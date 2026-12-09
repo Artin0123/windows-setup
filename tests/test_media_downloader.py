@@ -1152,17 +1152,13 @@ class GuiStage3Tests(unittest.TestCase):
         app.var_outdir.set(r'"C:\Users\artin\Downloads\Rclone"')
         self.assertEqual(app.var_outdir.get(), r"C:\Users\artin\Downloads\Rclone")
         self.assertEqual(app.cfg["output_dir"], r"C:\Users\artin\Downloads\Rclone")
-        # 正斜線 → 顯示與設定皆轉為檔案總管反斜線路徑
+        # 正斜線 → 不改寫顯示，但底層設定仍會正規化為反斜線路徑
         app.var_outdir.set("C:/Users/artin/Downloads/Rclone")
-        self.assertEqual(app.var_outdir.get(), r"C:\Users\artin\Downloads\Rclone")
+        self.assertEqual(app.var_outdir.get(), "C:/Users/artin/Downloads/Rclone")
         self.assertEqual(app.cfg["output_dir"], r"C:\Users\artin\Downloads\Rclone")
-        # 引號 + 正斜線 + 外圍空白 → 一併正規化
-        app.var_outdir.set('  "D:/Media/Test"  ')
-        self.assertEqual(app.var_outdir.get(), r"D:\Media\Test")
-        self.assertEqual(app.cfg["output_dir"], r"D:\Media\Test")
         # 相對名稱 → 不覆蓋 cfg，欄位留著可以繼續輸入
         app.var_outdir.set("R")
-        self.assertEqual(app.cfg["output_dir"], r"D:\Media\Test")
+        self.assertEqual(app.cfg["output_dir"], r"C:\Users\artin\Downloads\Rclone")
         self.assertEqual(app.var_outdir.get(), "R")
         # 清空 → 自動存成未設定（下載前會被提示設定）
         app.var_outdir.set("")
@@ -1218,6 +1214,30 @@ class GuiStage3Tests(unittest.TestCase):
         app.on_open_folder()
         self.assertIn("無法開啟位置", app.var_status.get())
         self.assertIn("無法開啟位置", app.txt_log.get("1.0", "end"))
+
+    def test_treeview_alternating_row_tags(self):
+        """格式表與參數管理表皆套用 even/odd 斑馬紋標籤（對齊 theme.TREE_ROW / TREE_ALT）。"""
+        url = "https://a.com/1"
+        app = self.make_app(links=url)
+        for tree in (app.tree_formats, app.tree_options):
+            self.assertEqual(str(tree.tag_configure("even", "background")), self.gui.theme.TREE_ROW)
+            self.assertEqual(str(tree.tag_configure("odd", "background")), self.gui.theme.TREE_ALT)
+
+        opt_rows = app.tree_options.get_children()
+        self.assertGreaterEqual(len(opt_rows), 2)
+        self.assertEqual(app.tree_options.item(opt_rows[0], "tags"), ("even",))
+        self.assertEqual(app.tree_options.item(opt_rows[1], "tags"), ("odd",))
+
+        out = (_ljust_row((9, 6, 12), ("ID", "EXT", "RESOLUTION")) + "\n"
+               + "─" * 40 + "\n"
+               + _ljust_row((9, 6, 12), ("18", "mp4", "640x360")) + "\n"
+               + _ljust_row((9, 6, 12), ("22", "mp4", "1280x720")) + "\n")
+        app.fmt_source = url
+        app._finish_list_ytdlp(url, True, 0, out, "", False)
+        fmt_rows = app.tree_formats.get_children()
+        self.assertEqual(len(fmt_rows), 2)
+        self.assertEqual(app.tree_formats.item(fmt_rows[0], "tags"), ("even",))
+        self.assertEqual(app.tree_formats.item(fmt_rows[1], "tags"), ("odd",))
 
     def test_option_edit_becomes_save_and_updates(self):
         """「編輯」載入選中列後最右那顆變「儲存」；按一次就存回。沒選取 → 左側提示不彈窗。"""

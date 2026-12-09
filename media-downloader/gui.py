@@ -413,6 +413,8 @@ class App:
             row=0, column=1, sticky="w", padx=(GAP, 0)
         )
         self.tree_formats = ttk.Treeview(f, show="headings", selectmode="none")
+        self.tree_formats.tag_configure("even", background=theme.TREE_ROW)
+        self.tree_formats.tag_configure("odd", background=theme.TREE_ALT)
         self._fmt_setup_columns(FMT_HEADERS)
         self.tree_formats.grid(row=1, column=0, sticky="nsew")
         self.fmt_sb_y = ttk.Scrollbar(
@@ -721,7 +723,11 @@ class App:
         self.tree_formats.delete(*self.tree_formats.get_children())
         for i, it in enumerate(items):
             self.tree_formats.insert(
-                "", "end", iid=str(i), values=_expand_numeric_cells(headers, it.cells)
+                "",
+                "end",
+                iid=str(i),
+                tags=("odd" if i % 2 else "even",),
+                values=_expand_numeric_cells(headers, it.cells),
             )  # 數值欄拆數字/單位
         self._autofit_columns(self.tree_formats)  # 欄寬依實際內容調整
         self.fmt_items = items
@@ -812,7 +818,10 @@ class App:
             self.fmt_items = []
             dir_iids = {(): ""}
             dir_n = 0
-            for is_dir, code, name, num, unit, anc in _torrent_tree_rows(ti.visible):
+            for row_idx, (is_dir, code, name, num, unit, anc) in enumerate(
+                _torrent_tree_rows(ti.visible)
+            ):
+                tag = ("odd" if row_idx % 2 else "even",)
                 if is_dir:
                     iid = "d%d" % dir_n
                     dir_n += 1
@@ -821,6 +830,7 @@ class App:
                         "end",
                         iid=iid,
                         text=name,
+                        tags=tag,
                         values=(num, unit),
                         open=True,
                     )
@@ -836,6 +846,7 @@ class App:
                     "end",
                     iid=str(len(self.fmt_items) - 1),
                     text=name,
+                    tags=tag,
                     values=(num, unit),
                 )
             self._autofit_columns(self.tree_formats)  # 欄寬依實際檔名（含縮排深度）
@@ -902,6 +913,8 @@ class App:
         self.tree_options = ttk.Treeview(
             f, show="headings", selectmode="none", columns=("name", "args")
         )
+        self.tree_options.tag_configure("even", background=theme.TREE_ROW)
+        self.tree_options.tag_configure("odd", background=theme.TREE_ALT)
         self.tree_options.heading("name", text="名稱", anchor="w")
         self.tree_options.heading("args", text="參數", anchor="w")
         self.tree_options.column("name", anchor="w", stretch=False)
@@ -926,8 +939,10 @@ class App:
         """依 cfg["options"] 重填參數管理表，並同步已套用項的選取高亮。"""
         t = self.tree_options
         t.delete(*t.get_children())
-        for o in self.cfg.get("options", []):
-            t.insert("", "end", values=(o["name"], o["args"]))
+        for i, o in enumerate(self.cfg.get("options", [])):
+            t.insert(
+                "", "end", tags=("odd" if i % 2 else "even",), values=(o["name"], o["args"])
+            )
         self._refresh_opt_selection()
         self._autofit_columns(t)  # 欄寬依實際內容調整（名稱/參數最寬那行為主）
 
@@ -1468,35 +1483,26 @@ class App:
         self.var_outdir.set(p)
         self._set_status("已儲存下載位置：%s" % p, theme.DIM)
 
-    @staticmethod
-    def _clean_outdir_display(raw):
-        """顯示正規化：有頭尾引號時剝除引號與外圍空白，並將正斜線 / 轉為反斜線 \\。"""
-        s = raw
-        stripped = s.strip()
-        if stripped.startswith(('"', "'")) or stripped.endswith(('"', "'")):
-            s = stripped
-            while s and s[0] in ('"', "'"):
-                s = s[1:]
-            while s and s[-1] in ('"', "'"):
-                s = s[:-1]
-            s = s.strip()
-        return s.replace("/", "\\")
-
     def _on_outdir_changed(self, *_):
-        """位置欄文字變動：自動剝除引號與轉換正斜線為檔案總管格式，並將合法路徑或空白自動存回 config。"""
+        """位置欄文字變動：自動剝除頭尾引號，並將合法路徑或空白自動存回 config。"""
         if self._updating_outdir:
             return
         raw = self.var_outdir.get()
-        display = self._clean_outdir_display(raw)
-        if display != raw:
-            self._updating_outdir = True
-            try:
-                pos = self.ent_outdir.index("insert")
-                has_quotes = raw.strip().startswith(('"', "'")) or raw.strip().endswith(('"', "'"))
-                self.var_outdir.set(display)
-                self.ent_outdir.icursor("end" if has_quotes else min(len(display), pos))
-            finally:
-                self._updating_outdir = False
+        stripped = raw.strip()
+        if stripped.startswith(('"', "'")) or stripped.endswith(('"', "'")):
+            clean = stripped
+            while clean and clean[0] in ('"', "'"):
+                clean = clean[1:]
+            while clean and clean[-1] in ('"', "'"):
+                clean = clean[:-1]
+            clean = clean.strip()
+            if clean != raw:
+                self._updating_outdir = True
+                try:
+                    self.var_outdir.set(clean)
+                    self.ent_outdir.icursor("end")
+                finally:
+                    self._updating_outdir = False
         self.save_path()
 
     def save_path(self):
