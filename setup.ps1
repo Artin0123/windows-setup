@@ -79,14 +79,16 @@ function Invoke-WindowsSetup {
     }
 
     function Build-Cs {
-        param([string]$Cs, [string]$Target, [string[]]$Exes)
-        $csPath = Join-Path $buildDir $Cs
-        Get-Remote $Cs $csPath            # 原始位元組直接落地（csc 以 /codepage:65001 讀取，不需要 BOM）
+        param([string[]]$Cs, [string]$Target, [string[]]$Exes)
         $cscArgs = @('/nopause')
         if ($Target) { $cscArgs += $Target }
-        $cscArgs += $csPath
+        foreach ($file in $Cs) {
+            $csPath = Join-Path $buildDir (Split-Path $file -Leaf)
+            Get-Remote $file $csPath      # 原始位元組直接落地（csc 以 /codepage:65001 讀取，不需要 BOM）
+            $cscArgs += $csPath
+        }
         & (Join-Path $buildDir 'csc-build.cmd') @cscArgs | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "編譯失敗：$Cs" }
+        if ($LASTEXITCODE -ne 0) { throw "編譯失敗：$($Cs -join ', ')" }
         foreach ($exe in $Exes) {
             if (-not (Test-Path (Join-Path $buildDir $exe))) { throw "編譯後找不到：$exe" }
         }
@@ -123,14 +125,14 @@ function Invoke-WindowsSetup {
 
         # launcher 必須用 winexe，否則開機會閃出黑色主控台視窗（csc-build 只會對含 WinForms 的原始碼自動判斷 winexe）
         $targets = @(
-            @{ Cs = 'rclone-operator.cs';   Target = '';       Exes = @('rclone-transfer.exe', 'rclone-delete.exe'); Dest = (Join-Path $portableDir 'rclone-operator') },
+            @{ Cs = @('rclone-operator/rclone-operator.cs', 'rclone-operator/rclone-core.cs', 'rclone-operator/rclone-native.cs'); Target = ''; Exes = @('rclone-transfer.exe', 'rclone-delete.exe'); Dest = (Join-Path $portableDir 'rclone-operator') },
             @{ Cs = 'media-downloader.cs'; Target = '';       Exes = @('media-downloader.exe');                   Dest = (Join-Path $portableDir 'media-downloader') },
             @{ Cs = 'launcher.cs';          Target = 'winexe'; Exes = @('launcher.exe');                            Dest = $portableDir },
             @{ Cs = 'ffmpeg.cs';            Target = 'exe';    Exes = @('ffmpeg.exe');                              Dest = $shimsDir },
             @{ Cs = 'viewexif.cs';          Target = '';       Exes = @('viewexif.exe');                            Dest = $shimsDir }
         )
         foreach ($t in $targets) {
-            Write-Host "-> $($t.Cs)" -ForegroundColor Yellow
+            Write-Host "-> $($t.Cs -join ', ')" -ForegroundColor Yellow
             Build-Cs -Cs $t.Cs -Target $t.Target -Exes $t.Exes
             Move-Exes -Exes $t.Exes -DestDir $t.Dest
         }
