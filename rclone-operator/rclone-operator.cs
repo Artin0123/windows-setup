@@ -175,11 +175,6 @@ namespace RcloneOperator
             }
         }
 
-        protected override CreateParams CreateParams
-        {
-            get { CreateParams cp = base.CreateParams; cp.ExStyle |= NativeUi.WS_EX_COMPOSITED; return cp; }
-        }
-
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
