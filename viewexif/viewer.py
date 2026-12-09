@@ -102,8 +102,6 @@ class Viewer(tk.Frame):
 
         self.vs = ttk.Scrollbar(self, orient="vertical", command=self._on_vs)
         self.hs = ttk.Scrollbar(self, orient="horizontal", command=self._on_hs)
-        self.key_text.configure(yscrollcommand=lambda f, l: self._on_yscroll(self.val_text, f, l))
-        self.val_text.configure(yscrollcommand=lambda f, l: self._on_yscroll(self.key_text, f, l))
 
         wrap_fg = WRAP_ON_FG if wrap else WRAP_OFF_FG
         wrap_box = tk.Frame(self, bg=BORDER, bd=0, highlightthickness=0)
@@ -128,6 +126,7 @@ class Viewer(tk.Frame):
         btn_h = wrap_box.winfo_reqheight()
         top_band = btn_h + int(12 * self.scale)
         self.top_band = top_band
+        self._last_vw = 0
 
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, minsize=pad_l + self.key_w + col_gap, weight=0)
@@ -135,6 +134,8 @@ class Viewer(tk.Frame):
         self.key_text.grid(row=0, column=0, sticky="nsew", padx=(pad_l, col_gap), pady=(top_band, 0))
         self.val_viewport.grid(row=0, column=1, sticky="nsew", pady=(top_band, 0))
         self.vs.grid(row=0, column=2, sticky="ns", pady=(top_band, 0))
+        self.key_text.configure(yscrollcommand=lambda f, l: self._on_yscroll(self.val_text, f, l))
+        self.val_text.configure(yscrollcommand=lambda f, l: self._on_yscroll(self.key_text, f, l))
         self.val_text.place(x=0, y=0, relwidth=1.0, relheight=1.0)
         tk.Frame(self, bg=PANEL, height=top_band - 1, bd=0, highlightthickness=0).place(
             x=0, y=0, relwidth=1.0, height=top_band - 1
@@ -146,6 +147,9 @@ class Viewer(tk.Frame):
         wrap_box.place(relx=1.0, x=-btn_y, y=btn_y, anchor="ne")
         wrap_box.lift()
         for t in (self.key_text, self.val_text):
+            t.tag_configure("tight", spacing1=0, spacing2=0, spacing3=0)
+            t.tag_configure("row_start", spacing1=half_gap)
+            t.tag_configure("row_end", spacing3=half_gap)
             t.bind("<Escape>", lambda _e, w=t: w.tag_remove("sel", "1.0", "end"))
             t.bind("<B1-Motion>", lambda e, w=t: w.after_idle(self._clamp_eol, w, e.y), add="+")
             t.bind("<Double-Button-1>", lambda _e, w=t: w.after_idle(self._trim_sel, w))
@@ -244,19 +248,29 @@ class Viewer(tk.Frame):
         last_row = len(rows) - 1
         max_w = 0
         for ri, (key, lines) in enumerate(rows):
-            start_ln = int(vt.index("end-1c").split(".")[0])
-            for li, (lv, line_txt) in enumerate(lines):
+            line_meta = []
+            last_li = len(lines) - 1
+            for li, (lv, line_txt, is_json) in enumerate(lines):
                 tag = f"lv{lv}"
                 indent = lv * lv_px
                 if tag not in seen_lv:
                     seen_lv.add(tag)
                     vt.tag_configure(tag, lmargin1=indent, lmargin2=indent, rmargin=pad_r)
                 max_w = max(max_w, indent + f_main.measure(line_txt) + pad_r)
-                vt.insert("end", ("\n" if li > 0 else "") + line_txt, (tag,))
-            end_ln = int(vt.index("end-1c").split(".")[0])
-            self._row_ranges.append((key, start_ln, end_ln))
+                tags = [tag]
+                if is_json:
+                    tags.append("tight")
+                    if li == 0 or not lines[li - 1][2]:
+                        tags.append("row_start")
+                    if li == last_li or not lines[li + 1][2]:
+                        tags.append("row_end")
+                vt.insert("end", ("\n" if li > 0 else "") + line_txt, tuple(tags))
+                v_ln = int(vt.index("end-1c").split(".")[0])
+                line_meta.append((v_ln, is_json))
+            self._row_ranges.append((key, line_meta))
             if ri < last_row:
-                vt.insert("end", "\n")
+                last_json = bool(lines and lines[-1][2])
+                vt.insert("end", "\n", ("tight", "row_end") if last_json else ())
         self.content_w = max_w
 
     def _sync_keys(self):
@@ -266,14 +280,23 @@ class Viewer(tk.Frame):
         kt.configure(state="normal")
         kt.delete("1.0", "end")
         last_row = len(self._row_ranges) - 1
-        for ri, (key, s_ln, e_ln) in enumerate(self._row_ranges):
-            cnt = self.val_text.count(f"{s_ln}.0", f"{e_ln}.0 + 1 lines", "displaylines")
-            dlines = max(1, cnt[0]) if cnt else 1
-            kt.insert("end", key)
-            if dlines > 1:
-                kt.insert("end", "\n" * (dlines - 1))
-            if ri < last_row:
-                kt.insert("end", "\n")
+        for ri, (key, line_meta) in enumerate(self._row_ranges):
+            last_mi = len(line_meta) - 1
+            for mi, (v_ln, is_json) in enumerate(line_meta):
+                cnt = self.val_text.count(f"{v_ln}.0", f"{v_ln}.0 + 1 lines", "displaylines")
+                dlines = max(1, cnt[0]) if cnt else 1
+                for di in range(dlines):
+                    tags = []
+                    if is_json:
+                        tags.append("tight")
+                        if di == 0 and (mi == 0 or not line_meta[mi - 1][1]):
+                            tags.append("row_start")
+                        if di == dlines - 1 and (mi == last_mi or not line_meta[mi + 1][1]):
+                            tags.append("row_end")
+                    txt = key if (mi == 0 and di == 0) else ""
+                    is_very_last = (ri == last_row and mi == last_mi and di == dlines - 1)
+                    nl = "" if is_very_last else "\n"
+                    kt.insert("end", txt + nl, tuple(tags))
         kt.configure(state="disabled")
         kt.yview_moveto(y0)
 
@@ -281,16 +304,15 @@ class Viewer(tk.Frame):
         vw = self.val_viewport.winfo_width()
         if vw <= 1:
             return
-        if self.wrap:
+        if self.wrap or self.content_w <= vw:
             self.scroll_x = 0
             self.val_text.place(x=0, y=0, width="", relwidth=1.0, relheight=1.0)
             self.hs.grid_remove()
-            if vw != self._last_vw:
+            if self.wrap and vw != self._last_vw:
                 self._last_vw = vw
                 self._sync_keys()
         else:
-            cw = max(vw, self.content_w)
-            self.val_text.place(x=0, y=0, width=cw, relwidth=0.0, relheight=1.0)
+            self.val_text.place(x=0, y=0, width=self.content_w, relwidth=0.0, relheight=1.0)
             self.hs.grid(row=1, column=1, sticky="ew")
             self._scroll_to_x(self.scroll_x)
 
@@ -299,6 +321,10 @@ class Viewer(tk.Frame):
         self.val_text.yview(*args)
 
     def _on_yscroll(self, other, first, last):
+        if float(first) <= 0.0 and float(last) >= 1.0:
+            self.vs.grid_remove()
+        else:
+            self.vs.grid()
         self.vs.set(first, last)
         other.yview_moveto(first)
 

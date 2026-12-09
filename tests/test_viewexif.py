@@ -2,30 +2,39 @@
 
 跑法：python -m unittest tests/test_viewexif.py -v
 """
+import importlib.util
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import tkinter as tk
 import unittest
 from unittest import mock
 
-sys.path.insert(
-    0,
-    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "viewexif"),
+_VIEWEXIF_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "viewexif"
 )
 
-import config
-import exiftool
-import parsing
-import viewer
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(
+        f"_viewexif_{name}", os.path.join(_VIEWEXIF_DIR, f"{name}.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+config = _load("config")
+exiftool = _load("exiftool")
+parsing = _load("parsing")
+viewer = _load("viewer")
 
 
 class ParsingTests(unittest.TestCase):
     @staticmethod
     def _plain(lines):
-        return "\r\n".join(("  " * lv + txt) for lv, txt in lines)
+        return "\r\n".join(("  " * lv + txt) for lv, txt, _ in lines)
 
     def test_format_value_cases(self):
         self.assertEqual(
@@ -41,13 +50,21 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(self._plain(parsing.format_value('"a\\nb"')), '"a\\nb"')
         self.assertEqual(self._plain(parsing.format_value("01")), "01")
         self.assertEqual(len(parsing.format_value("  ")), 0)
+        self.assertEqual(
+            self._plain(parsing.format_value('line-1\n{"a":1}\nline-3')),
+            'line-1\r\n{\r\n  "a": 1\r\n}\r\nline-3',
+        )
+        self.assertEqual(
+            self._plain(parsing.format_value('text-1: {"a":1}')),
+            'text-1: {"a":1}',
+        )
 
     def test_build_rows(self):
         raw = '[{"FileName":"a.jpg","Keywords":["x","y"],"Comment":"{\\"prompts\\":\\"a\\",\\"metadata\\":{\\"prompts\\":\\"b\\"}}"}]'
         rows = parsing.build_rows(raw)
         self.assertIsNotNone(rows)
         self.assertEqual(len(rows), 3)
-        self.assertEqual(rows[0], ("FileName", [(0, "a.jpg")]))
+        self.assertEqual(rows[0], ("FileName", [(0, "a.jpg", False)]))
         self.assertEqual(rows[1][0], "Keywords")
         self.assertEqual(self._plain(rows[1][1]), '[\r\n  "x",\r\n  "y"\r\n]')
         self.assertEqual(rows[2][0], "Comment")
@@ -98,24 +115,24 @@ class ExiftoolTests(unittest.TestCase):
         with open(local_et, "w", encoding="utf-8") as f:
             f.write("")
 
-        with mock.patch("exiftool.subprocess.run") as m_run:
+        with mock.patch.object(exiftool.subprocess, "run") as m_run:
             m_run.return_value = mock.Mock(stdout='[{"FileName":"a.png"}]')
             out, err = exiftool.run_exiftool("a.png", self.tmp)
             self.assertIsNone(err)
             self.assertEqual(out, '[{"FileName":"a.png"}]')
             self.assertEqual(m_run.call_args[0][0][0], local_et)
 
-        with mock.patch("exiftool.subprocess.run", side_effect=subprocess.TimeoutExpired("et", 30)):
+        with mock.patch.object(exiftool.subprocess, "run", side_effect=subprocess.TimeoutExpired("et", 30)):
             out, err = exiftool.run_exiftool("a.png", self.tmp)
             self.assertIsNone(out)
             self.assertIn("30 秒", err)
 
-        with mock.patch("exiftool.subprocess.run", side_effect=OSError("not found")):
+        with mock.patch.object(exiftool.subprocess, "run", side_effect=OSError("not found")):
             out, err = exiftool.run_exiftool("a.png", self.tmp)
             self.assertIsNone(out)
             self.assertIn("無法啟動", err)
 
-        with mock.patch("exiftool.subprocess.run", return_value=mock.Mock(stdout="   ")):
+        with mock.patch.object(exiftool.subprocess, "run", return_value=mock.Mock(stdout="   ")):
             out, err = exiftool.run_exiftool("a.png", self.tmp)
             self.assertIsNone(out)
             self.assertIn("沒有輸出", err)
