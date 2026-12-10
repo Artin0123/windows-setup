@@ -259,8 +259,7 @@ namespace RcloneOperator
             { _cfg.DownloadDir = dl; changed = true; }
 
             string ul = RcloneCore.CleanPath(_txtUpload.Text);
-            char rd = _cfg.RemoteDriveChar();
-            if ((ul.Length == 0 || (RcloneCore.TryGetDrive(RcloneCore.Expand(ul), out d) && (rd == '\0' || d == rd))) && ul != _cfg.UploadDir)
+            if ((ul.Length == 0 || (RcloneCore.TryGetDrive(RcloneCore.Expand(ul), out d) && (!_cfg.HasLiveMounts || _cfg.IsRemoteDrive(d)))) && ul != _cfg.UploadDir)
             { _cfg.UploadDir = ul; changed = true; }
 
             if (changed) _cfg.Save();
@@ -274,19 +273,27 @@ namespace RcloneOperator
 
         private void PickUploadDir()
         {
+            bool updated;
+            if (_cfg.RefreshMounts(out updated) && updated)
+            {
+                _cfg.Save();
+                if (!string.IsNullOrEmpty(_cfg.UploadDir) && _txtUpload.Text != _cfg.UploadDir)
+                    _txtUpload.Text = _cfg.UploadDir;
+            }
+
             char rd = _cfg.RemoteDriveChar();
-            if (rd == '\0') { RefreshStatus("尚未偵測到遠端掛載磁碟", true); return; }
+            if (!_cfg.HasLiveMounts || rd == '\0') { RefreshStatus("尚未偵測到遠端掛載磁碟", true); return; }
 
             string root = rd + ":\\";
             string cur = RcloneCore.Expand(RcloneCore.CleanPath(_txtUpload.Text));
-            string picked = NativeFolder.Pick(Handle, "選取遠端磁碟（" + root + "）內的上傳位置",
+            string picked = NativeFolder.Pick(Handle, "選取遠端磁碟內的上傳位置",
                 Directory.Exists(cur) ? cur : (Directory.Exists(root) ? root : ""));
             if (string.IsNullOrEmpty(picked)) return;
 
             char pickedDrive;
-            if (!RcloneCore.TryGetDrive(picked, out pickedDrive) || pickedDrive != rd)
+            if (!RcloneCore.TryGetDrive(picked, out pickedDrive) || !_cfg.IsRemoteDrive(pickedDrive))
             {
-                RefreshStatus("請選取遠端磁碟（" + root + "）內的資料夾", true);
+                RefreshStatus("請選取遠端掛載磁碟（" + _cfg.Summary() + "）內的資料夾", true);
                 return;
             }
             _txtUpload.Text = Path.GetFullPath(picked);
@@ -404,20 +411,28 @@ namespace RcloneOperator
 
         private void ProcessBatch(string[] paths)
         {
-            if (string.IsNullOrEmpty(_cfg.Remote) || _cfg.RemoteDriveChar() == '\0')
+            bool updated;
+            bool hasMounts = _cfg.RefreshMounts(out updated);
+            if (updated)
             {
-                if (_cfg.TryDetectMount())
+                _cfg.Save();
+                Ui(delegate
                 {
-                    _cfg.Save();
-                    Ui(delegate { RefreshStatus("已自動偵測掛載並寫入設定檔", false); });
-                }
+#if MODE_TRANSFER
+                    if (!string.IsNullOrEmpty(_cfg.UploadDir) && _txtUpload.Text != _cfg.UploadDir)
+                        _txtUpload.Text = _cfg.UploadDir;
+#endif
+                    RefreshStatus("已自動偵測掛載並寫入設定檔", false);
+                });
+            }
+            else if (!hasMounts)
+            {
+                Ui(delegate { RefreshStatus(null, false); });
             }
 
-            string remote = RcloneCore.NormRemote(_cfg.Remote);
-            char remoteDrive = _cfg.RemoteDriveChar();
-            if (string.IsNullOrEmpty(remote) || remoteDrive == '\0')
+            if (!hasMounts)
             {
-                Write("尚未偵測到遠端掛載點，請先啟動 rclone mount 後重試。", OutKind.Err);
+                Write("尚未偵測到執行中的 rclone mount，請先啟動掛載後重試。", OutKind.Err);
                 return;
             }
 
@@ -435,7 +450,7 @@ namespace RcloneOperator
             foreach (string p in paths)
             {
                 Plan plan; string err;
-                if (RcloneCore.TryPlan(p, remote, remoteDrive, downloadDir, uploadDir, out plan, out err)) plans.Add(plan);
+                if (RcloneCore.TryPlan(p, _cfg, downloadDir, uploadDir, out plan, out err)) plans.Add(plan);
                 else Write(err, OutKind.Err);
             }
             if (plans.Count == 0) return;
@@ -476,7 +491,7 @@ namespace RcloneOperator
             Write(success ? p.Direction + "完成：" + p.Name : p.Direction + "失敗（rclone 回傳 " + code + "）",
                 success ? OutKind.Ok : OutKind.Err);
 
-            if (success) _rclone.RefreshMount(p.RefreshDir);
+            if (success) _rclone.RefreshMount(p.RefreshDir, p.RcAddr);
             return success;
         }
 
