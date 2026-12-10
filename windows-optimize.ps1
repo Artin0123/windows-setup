@@ -11,10 +11,15 @@ if (-not (Test-Path $searchPath)) { New-Item -Path $searchPath -Force | Out-Null
 Set-ItemProperty -Path $searchPath -Name "BingSearchEnabled" -Value 0 -Type DWord -Force
 Write-Host "[1/2] 已禁用 Bing 在线搜索" -ForegroundColor Green
 
+$bagsPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags"
+$bagMRUPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU"
+if (Test-Path $bagsPath) { Remove-Item -Path $bagsPath -Recurse -Force }
+if (Test-Path $bagMRUPath) { Remove-Item -Path $bagMRUPath -Recurse -Force }
+
 $folderPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell"
 if (-not (Test-Path $folderPath)) { New-Item -Path $folderPath -Force | Out-Null }
 Set-ItemProperty -Path $folderPath -Name "FolderType" -Value "NotSpecified" -Type String -Force
-Write-Host "[2/2] 已禁用文件夹自动发现" -ForegroundColor Green
+Write-Host "[2/2] 已清除旧文件夹视图缓存并禁用自动发现" -ForegroundColor Green
 
 Write-Host "完成。设置已写入，重新登录或新开窗口后完全生效。" -ForegroundColor Yellow
 Pause
