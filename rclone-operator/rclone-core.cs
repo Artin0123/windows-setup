@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Management;
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -20,7 +21,14 @@ namespace RcloneOperator
 
     internal sealed class Plan
     {
-        public string Name = "", Verb = "copy", From = "", To = "", RefreshDir = "/", Direction = "", Describe = "";
+        public string Name = "", Verb = "copy", From = "", To = "", RefreshDir = "/", Direction = "", Describe = "", RcAddr = "127.0.0.1:5572";
+    }
+
+    internal sealed class MountInfo
+    {
+        public string Remote = "";
+        public char Drive = '\0';
+        public string RcAddr = "127.0.0.1:5572";
     }
 
     internal sealed class Config
@@ -33,6 +41,10 @@ namespace RcloneOperator
         public string DownloadDir = "";
         public string UploadDir = "";
         public bool AutoDetected = false;
+        public readonly List<MountInfo> Mounts = new List<MountInfo>();
+        private string _lastPidSig = null;
+
+        public bool HasLiveMounts { get { return Mounts.Count > 0; } }
 
         public static Config Load(string exeDir)
         {
@@ -62,16 +74,161 @@ namespace RcloneOperator
                 catch { }
             }
 
-            if (string.IsNullOrEmpty(c.Remote) || string.IsNullOrEmpty(c.RemoteDrives))
+            bool updated;
+            if (c.RefreshMounts(out updated))
             {
-                if (c.TryDetectMount()) { c.AutoDetected = true; c.Save(); }
-                else if (!exists) c.Save();
+                if (updated || !exists) { c.AutoDetected = updated; c.Save(); }
+            }
+            else if (!exists)
+            {
+                c.Save();
             }
             return c;
         }
 
-        public bool TryDetectMount()
+        private static string GetRclonePidSignature()
         {
+            try
+            {
+                Process[] procs = Process.GetProcessesByName("rclone");
+                if (procs == null || procs.Length == 0) return "";
+                int[] ids = new int[procs.Length];
+                for (int i = 0; i < procs.Length; i++)
+                {
+                    ids[i] = procs[i].Id;
+                    try { procs[i].Dispose(); } catch { }
+                }
+                Array.Sort(ids);
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append(ids[i]);
+                }
+                return sb.ToString();
+            }
+            catch { return null; }
+        }
+
+        public bool RefreshMounts(out bool configUpdated)
+        {
+            configUpdated = false;
+            string sig = GetRclonePidSignature();
+            if (sig != null && sig == _lastPidSig)
+                return Mounts.Count > 0;
+
+            _lastPidSig = sig;
+            Mounts.Clear();
+            if (sig == "") return false;
+
+            HashSet<char> liveDrives = GetLiveRcloneDrives();
+            if (liveDrives.Count == 0) return false;
+
+            List<string> knownRemotes = QueryKnownRemotes();
+            Mounts.AddRange(QueryRunningMounts(liveDrives, knownRemotes));
+            if (Mounts.Count == 0) return false;
+
+            MountInfo primary = Mounts[0];
+            string newRemote = primary.Remote;
+            string newDrive = primary.Drive.ToString();
+
+            if (!string.Equals(Remote ?? "", newRemote, StringComparison.Ordinal) ||
+                !string.Equals(RemoteDrives ?? "", newDrive, StringComparison.OrdinalIgnoreCase))
+            {
+                Remote = newRemote;
+                RemoteDrives = newDrive;
+                configUpdated = true;
+            }
+
+            if (string.IsNullOrEmpty(UploadDir))
+            {
+                UploadDir = newDrive + ":\\";
+                configUpdated = true;
+            }
+
+            return true;
+        }
+
+        private static HashSet<char> GetLiveRcloneDrives()
+        {
+            HashSet<char> set = new HashSet<char>();
+            try
+            {
+                foreach (DriveInfo d in DriveInfo.GetDrives())
+                {
+                    if (string.Equals(d.DriveFormat, "FUSE-rclone", StringComparison.OrdinalIgnoreCase) &&
+                        d.Name.Length >= 1)
+                    {
+                        set.Add(char.ToUpperInvariant(d.Name[0]));
+                    }
+                }
+            }
+            catch { }
+            return set;
+        }
+
+        private static List<string> QueryKnownRemotes()
+        {
+            List<string> remotes = new List<string>();
+            try
+            {
+                Process p = new Process();
+                p.StartInfo = new ProcessStartInfo
+                {
+                    FileName = "rclone",
+                    Arguments = "listremotes",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+                p.Start();
+                string output = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(3000);
+                foreach (string raw in (output ?? "").Replace("\r\n", "\n").Split('\n'))
+                {
+                    string r = raw.Trim();
+                    if (r.Length > 0) remotes.Add(r);
+                }
+                remotes.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
+            }
+            catch { }
+            return remotes;
+        }
+
+        private static string QueryRcFs(string rcAddr)
+        {
+            try
+            {
+                string addr = string.IsNullOrEmpty(rcAddr) ? "127.0.0.1:5572" : rcAddr;
+                if (!addr.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                    !addr.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    addr = "http://" + addr;
+
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(addr.TrimEnd('/') + "/vfs/stats");
+                req.Method = "POST";
+                req.ContentType = "application/json";
+                req.Timeout = 500;
+                byte[] body = Encoding.UTF8.GetBytes("{}");
+                req.ContentLength = body.Length;
+                using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    string json = sr.ReadToEnd();
+                    Match m = Regex.Match(json, "\"fs\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+                    if (m.Success)
+                        return Regex.Unescape(m.Groups[1].Value);
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        public static List<MountInfo> QueryRunningMounts(HashSet<char> liveDrives, List<string> knownRemotes)
+        {
+            List<MountInfo> results = new List<MountInfo>();
+            HashSet<char> seenDrives = new HashSet<char>();
             try
             {
                 using (ManagementObjectSearcher s = new ManagementObjectSearcher(
@@ -81,46 +238,108 @@ namespace RcloneOperator
                     foreach (ManagementBaseObject o in col)
                     {
                         string cmd = o["CommandLine"] as string;
-                        if (string.IsNullOrEmpty(cmd)) continue;
-
-                        List<string> tokens = new List<string>();
-                        foreach (Match m in Regex.Matches(cmd, "\"([^\"]+)\"|(\\S+)"))
-                            tokens.Add(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value);
-
-                        int idx = tokens.FindIndex(delegate(string t)
+                        MountInfo info;
+                        if (TryParseMountCommand(cmd, liveDrives, knownRemotes, out info) && !seenDrives.Contains(info.Drive))
                         {
-                            return t.Equals("mount", StringComparison.OrdinalIgnoreCase)
-                                || t.Equals("nfsmount", StringComparison.OrdinalIgnoreCase);
-                        });
-                        if (idx < 0) continue;
-
-                        string foundRemote = "", foundDrive = "";
-                        for (int i = idx + 1; i < tokens.Count; i++)
-                        {
-                            string t = tokens[i];
-                            if (t.StartsWith("-")) continue;
-                            if (foundDrive.Length == 0 && Regex.IsMatch(t, @"^[A-Za-z]:\\?$"))
-                                foundDrive = char.ToUpperInvariant(t[0]).ToString();
-                            else if (foundRemote.Length == 0 && t.Length > 2 && t.IndexOf(':') > 0)
-                                foundRemote = t.Substring(0, t.IndexOf(':') + 1);
-                        }
-
-                        if (foundRemote.Length > 0 && foundDrive.Length > 0)
-                        {
-                            if (string.IsNullOrEmpty(Remote)) Remote = foundRemote;
-                            if (string.IsNullOrEmpty(RemoteDrives)) RemoteDrives = foundDrive;
-                            return true;
+                            seenDrives.Add(info.Drive);
+                            results.Add(info);
                         }
                     }
                 }
             }
             catch { }
+            return results;
+        }
+
+        public static bool TryParseMountCommand(string cmd, HashSet<char> liveDrives, List<string> knownRemotes, out MountInfo info)
+        {
+            info = null;
+            if (string.IsNullOrEmpty(cmd)) return false;
+
+            List<string> tokens = RcloneCore.SplitCommandLine(cmd);
+            int idx = -1;
+            for (int i = 1; i < tokens.Count; i++)
+            {
+                if (tokens[i].Equals("mount", StringComparison.OrdinalIgnoreCase) ||
+                    tokens[i].Equals("nfsmount", StringComparison.OrdinalIgnoreCase))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) return false;
+
+            string foundRemote = "";
+            char foundDrive = '\0';
+            string rcAddr = "127.0.0.1:5572";
+            bool hasRc = false;
+
+            for (int i = idx + 1; i < tokens.Count; i++)
+            {
+                string t = tokens[i];
+                if (string.IsNullOrEmpty(t)) continue;
+
+                if (t[0] == '-')
+                {
+                    if (t.Equals("--rc", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasRc = true;
+                    }
+                    else if (t.StartsWith("--rc-addr=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasRc = true;
+                        string v = t.Substring(10).Trim();
+                        if (v.Length > 0) rcAddr = v;
+                    }
+                    else if (t.Equals("--rc-addr", StringComparison.OrdinalIgnoreCase) && i + 1 < tokens.Count)
+                    {
+                        hasRc = true;
+                        string v = (tokens[++i] ?? "").Trim();
+                        if (v.Length > 0) rcAddr = v;
+                    }
+                    continue;
+                }
+
+                if (foundDrive == '\0' && IsLiveDriveToken(t, liveDrives))
+                    foundDrive = char.ToUpperInvariant(t[0]);
+                else if (foundRemote.Length == 0 && knownRemotes != null && MatchKnownRemote(t, knownRemotes))
+                    foundRemote = RcloneCore.NormRemote(t);
+            }
+
+            if (foundDrive != '\0' && foundRemote.Length == 0 && hasRc)
+            {
+                string rcFs = QueryRcFs(rcAddr);
+                if (rcFs.Length > 0) foundRemote = RcloneCore.NormRemote(rcFs);
+            }
+
+            if (foundRemote.Length > 0 && foundDrive != '\0')
+            {
+                info = new MountInfo { Remote = foundRemote, Drive = foundDrive, RcAddr = rcAddr };
+                return true;
+            }
+            return false;
+        }
+
+        private static bool IsLiveDriveToken(string t, HashSet<char> liveDrives)
+        {
+            if (t.Length < 2 || t.Length > 3 || t[1] != ':') return false;
+            if (t.Length == 3 && t[2] != '\\' && t[2] != '/') return false;
+            char ch = char.ToUpperInvariant(t[0]);
+            return liveDrives == null || liveDrives.Contains(ch);
+        }
+
+        private static bool MatchKnownRemote(string t, List<string> knownRemotes)
+        {
+            foreach (string r in knownRemotes)
+            {
+                if (t.StartsWith(r, StringComparison.Ordinal)) return true;
+            }
             return false;
         }
 
         public bool Save()
         {
-            string text = "; Rclone Operator 設定檔（刪除此檔後重開會重新偵測掛載點）\r\n"
+            string text = "; Rclone Operator 設定檔（會自動同步目前執行中的 rclone mount）\r\n"
                 + "remote = " + (Remote ?? "").Trim() + "\r\n"
                 + "remoteDrives = " + (RemoteDrives ?? "").Trim() + "\r\n"
                 + "downloadDir = " + (DownloadDir ?? "").Trim() + "\r\n"
@@ -131,17 +350,46 @@ namespace RcloneOperator
 
         public char RemoteDriveChar()
         {
+            if (Mounts.Count > 0) return Mounts[0].Drive;
             string s = (RemoteDrives ?? "").Trim();
-            if (s.Length == 0) return '\0';
-            char ch = char.ToUpperInvariant(s[0]);
-            return (ch >= 'A' && ch <= 'Z') ? ch : '\0';
+            foreach (char raw in s)
+            {
+                char ch = char.ToUpperInvariant(raw);
+                if (ch >= 'A' && ch <= 'Z') return ch;
+            }
+            return '\0';
+        }
+
+        public bool IsRemoteDrive(char drive)
+        {
+            char up = char.ToUpperInvariant(drive);
+            if (up < 'A' || up > 'Z') return false;
+            if (Mounts.Count > 0)
+            {
+                foreach (MountInfo m in Mounts)
+                    if (m.Drive == up) return true;
+                return false;
+            }
+            foreach (char raw in (RemoteDrives ?? ""))
+                if (char.ToUpperInvariant(raw) == up) return true;
+            return false;
+        }
+
+        public MountInfo FindMountByDrive(char drive)
+        {
+            char up = char.ToUpperInvariant(drive);
+            foreach (MountInfo m in Mounts)
+                if (m.Drive == up) return m;
+            return null;
         }
 
         public string Summary()
         {
-            string r = RcloneCore.NormRemote(Remote);
-            char d = RemoteDriveChar();
-            return (string.IsNullOrEmpty(r) || d == '\0') ? "" : r + " (" + d + ":)";
+            if (Mounts.Count == 0) return "";
+            List<string> parts = new List<string>();
+            foreach (MountInfo m in Mounts)
+                parts.Add(m.Remote + " (" + m.Drive + ":)");
+            return string.Join("  |  ", parts.ToArray());
         }
     }
 
@@ -215,9 +463,10 @@ namespace RcloneOperator
             return code;
         }
 
-        public void RefreshMount(string dir)
+        public void RefreshMount(string dir, string rcAddr)
         {
             string cur = (dir ?? "").Replace('\\', '/').Trim('/');
+            string addr = string.IsNullOrEmpty(rcAddr) ? "127.0.0.1:5572" : rcAddr;
             _write("正在刷新掛載點（dir=/" + cur + "）…", OutKind.Dim);
 
             string firstErr = "";
@@ -225,7 +474,7 @@ namespace RcloneOperator
             {
                 string args = "rc vfs/refresh"
                     + (cur.Length > 0 ? " dir=" + Q(cur) : "")
-                    + " recursive=false --rc-addr 127.0.0.1:5572";
+                    + " recursive=false --rc-addr " + Q(addr);
 
                 StringBuilder sb = new StringBuilder();
                 string err;
@@ -293,7 +542,7 @@ namespace RcloneOperator
             return Regex.IsMatch(t, "\\d+(\\.\\d+)?\\s*%") && Regex.IsMatch(t, "ETA|B/s|/");
         }
 
-        public static bool TryPlan(string src, string remote, char remoteDrive,
+        public static bool TryPlan(string src, Config cfg,
             string downloadDir, string uploadDir, out Plan plan, out string err)
         {
             plan = null; err = null;
@@ -301,7 +550,8 @@ namespace RcloneOperator
             if (!TryGetDrive(src, out drive)) { err = "無法判斷磁碟代號（不支援 UNC 路徑）：" + src; return false; }
             if (!File.Exists(src) && !Directory.Exists(src)) { err = "找不到這個項目：" + src; return false; }
 
-            bool isRemote = (drive == remoteDrive);
+            MountInfo srcMount = cfg.FindMountByDrive(drive);
+            bool isRemote = (srcMount != null);
             bool isDir = Directory.Exists(src);
 
 #if MODE_TRANSFER
@@ -317,10 +567,11 @@ namespace RcloneOperator
                 {
                     Name = Path.GetFileName(relWin),
                     Verb = isDir ? "copy" : "copyto",
-                    From = remote + "/" + relRemote,
+                    From = JoinRemote(srcMount.Remote, relRemote),
                     To = Path.Combine(destRoot, relWin),
                     RefreshDir = ParentRemoteDir(relRemote),
-                    Direction = "下載"
+                    Direction = "下載",
+                    RcAddr = srcMount.RcAddr
                 };
                 plan.Describe = plan.From + "\r\n      → " + plan.To;
                 return true;
@@ -329,7 +580,8 @@ namespace RcloneOperator
             string ulPath = Expand(uploadDir);
             if (string.IsNullOrEmpty(ulPath)) { err = "尚未設定上傳位置，請先在下方選取上傳位置。"; return false; }
             char ulDrive;
-            if (!TryGetDrive(ulPath, out ulDrive) || ulDrive != remoteDrive)
+            MountInfo ulMount = TryGetDrive(ulPath, out ulDrive) ? cfg.FindMountByDrive(ulDrive) : null;
+            if (ulMount == null)
             { err = "上傳位置必須是遠端掛載磁碟內的路徑：" + ulPath; return false; }
 
             string norm = src.TrimEnd('\\', '/');
@@ -337,7 +589,8 @@ namespace RcloneOperator
             if (string.IsNullOrEmpty(name)) { err = "不能上傳整個磁碟根目錄：" + src; return false; }
 
             string up = RemoteRelFromMount(ulPath);
-            string target = remote + "/" + (up.Length == 0 ? name : up + "/" + name);
+            string relTarget = (up.Length == 0 ? name : up + "/" + name);
+            string target = JoinRemote(ulMount.Remote, relTarget);
             plan = new Plan
             {
                 Name = name,
@@ -346,7 +599,8 @@ namespace RcloneOperator
                 To = target,
                 RefreshDir = "/" + up,
                 Direction = "上傳",
-                Describe = norm + "\r\n      → " + target
+                Describe = norm + "\r\n      → " + target,
+                RcAddr = ulMount.RcAddr
             };
             return true;
 #else
@@ -358,19 +612,83 @@ namespace RcloneOperator
             {
                 Name = Path.GetFileName(relRemote.Replace('/', '\\')),
                 Verb = isDir ? "purge" : "deletefile",
-                From = remote + "/" + relRemote,
+                From = JoinRemote(srcMount.Remote, relRemote),
                 RefreshDir = ParentRemoteDir(relRemote),
-                Direction = "刪除"
+                Direction = "刪除",
+                RcAddr = srcMount.RcAddr
             };
             plan.Describe = plan.From;
             return true;
 #endif
         }
 
+        public static string JoinRemote(string remote, string rel)
+        {
+            string r = NormRemote(remote);
+            string p = (rel ?? "").TrimStart('/');
+            if (r.EndsWith(":")) return r + "/" + p;
+            if (r.EndsWith("/")) return r + p;
+            return r + "/" + p;
+        }
+
         public static string NormRemote(string r)
         {
             string t = CleanPath(r);
-            return (t.Length == 0 || t.EndsWith(":")) ? t : t + ":";
+            if (t.Length == 0) return "";
+            return t.IndexOf(':') >= 0 ? t : t + ":";
+        }
+
+        public static List<string> SplitCommandLine(string cmd)
+        {
+            List<string> list = new List<string>();
+            if (string.IsNullOrEmpty(cmd)) return list;
+
+            StringBuilder cur = new StringBuilder();
+            bool inQuotes = false;
+            bool hasToken = false;
+
+            for (int i = 0; i < cmd.Length; i++)
+            {
+                char c = cmd[i];
+                if (c == '\\')
+                {
+                    int bs = 0;
+                    while (i < cmd.Length && cmd[i] == '\\') { bs++; i++; }
+                    if (i < cmd.Length && cmd[i] == '"')
+                    {
+                        cur.Append('\\', bs / 2);
+                        if ((bs % 2) == 1) cur.Append('"');
+                        else inQuotes = !inQuotes;
+                    }
+                    else
+                    {
+                        cur.Append('\\', bs);
+                        i--;
+                    }
+                    hasToken = true;
+                }
+                else if (c == '"')
+                {
+                    inQuotes = !inQuotes;
+                    hasToken = true;
+                }
+                else if (char.IsWhiteSpace(c) && !inQuotes)
+                {
+                    if (hasToken)
+                    {
+                        list.Add(cur.ToString());
+                        cur.Length = 0;
+                        hasToken = false;
+                    }
+                }
+                else
+                {
+                    cur.Append(c);
+                    hasToken = true;
+                }
+            }
+            if (hasToken) list.Add(cur.ToString());
+            return list;
         }
 
         public static string CleanPath(string s) { return (s ?? "").Trim().Trim('"').Trim(); }
