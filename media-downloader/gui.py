@@ -311,18 +311,56 @@ class App:
         )
         self.btn_folder.grid(row=0, column=1)
 
-        # ----- 3 分頁
-        self.notebook = ttk.Notebook(root)
-        self.notebook.grid(
+        # ----- 3 分頁（頂部均分頁籤列 + 隱藏原生頁籤的 Notebook，總寬與底下視窗 1:1 對齊）
+        nb_box = ttk.Frame(root)
+        nb_box.grid(
             row=4, column=0, columnspan=3, sticky="nsew", padx=EDGE, pady=(0, EDGE)
         )
+        nb_box.rowconfigure(1, weight=1)
+        nb_box.columnconfigure(0, weight=1)
         root.rowconfigure(4, weight=1)
+
+        ttk.Style(root).layout("Flat.TNotebook.Tab", [])
+        tabbar = tk.Frame(nb_box, bg=theme.BG)
+        tabbar.grid(row=0, column=0, sticky="ew")
+        tabbar.columnconfigure((0, 1, 2), weight=1, uniform="tabs")
+
+        self.notebook = ttk.Notebook(nb_box, style="Flat.TNotebook")
+        self.notebook.grid(row=1, column=0, sticky="nsew")
         self.tab_formats = self._build_tab_formats()
         self.tab_options = self._build_tab_options()
         self.tab_log = self._build_tab_log()
-        self.notebook.add(self.tab_formats, text="格式列表")
-        self.notebook.add(self.tab_options, text="參數管理")
-        self.notebook.add(self.tab_log, text="下載日誌")
+        self._tab_btns = []
+        tabs = [
+            (self.tab_formats, "格式列表"),
+            (self.tab_options, "參數管理"),
+            (self.tab_log, "下載日誌"),
+        ]
+        for i, (pane, title) in enumerate(tabs):
+            self.notebook.add(pane, text=title)
+            box = tk.Frame(tabbar, bg=theme.TAB_BORDER)
+            box.grid(row=0, column=i, sticky="nsew")
+            lbl = tk.Label(
+                box,
+                text=title,
+                font=theme.FONT,
+                bg=theme.PANEL,
+                fg=theme.TEXT,
+                pady=theme.TAB_PAD[1],
+                cursor="hand2",
+            )
+            lbl.pack(
+                fill="both",
+                expand=True,
+                padx=(1, 1 if i == len(tabs) - 1 else 0),
+                pady=(1, 0),
+            )
+            lbl.bind("<Button-1>", lambda _e, p=pane: self.notebook.select(p))
+            lbl.bind("<Enter>", lambda _e, idx=i: self._on_tab_hover(idx, True))
+            lbl.bind("<Leave>", lambda _e, idx=i: self._on_tab_hover(idx, False))
+            self._tab_btns.append((pane, box, lbl))
+        self.notebook.bind("<<NotebookTabChanged>>", lambda _e: self._sync_tab_bar())
+        self._sync_tab_bar()
 
         # ----- 底部單行進度狀態列（常駐；點擊 → 下載日誌分頁；高度不跳動）
         self.var_status = tk.StringVar(value="就緒")
@@ -345,6 +383,24 @@ class App:
         self._fmt_columns_for_engine()  # 啟動時欄位就依引擎設定（cfg 可能記成 aria2c）
         theme.apply_dark_titlebar(root)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def _sync_tab_bar(self):
+        """依目前選中的分頁同步頁籤列配色（含點擊底部狀態列跳轉時）。"""
+        cur = self.notebook.select()
+        for pane, box, lbl in self._tab_btns:
+            if str(pane) == cur:
+                box.configure(bg=theme.ACCENT)
+                lbl.configure(bg=theme.ACCENT, fg=theme.SEL_FG)
+            else:
+                box.configure(bg=theme.TAB_BORDER)
+                lbl.configure(bg=theme.PANEL, fg=theme.TEXT)
+
+    def _on_tab_hover(self, idx, entering):
+        """未選中頁籤滑鼠懸停回饋。"""
+        pane, _box, lbl = self._tab_btns[idx]
+        if str(pane) == self.notebook.select():
+            return
+        lbl.configure(bg=theme.BTN_BG if entering else theme.PANEL)
 
     # ================================================== 引擎可用態
 
