@@ -1,11 +1,10 @@
-﻿# shell-env.ps1 - 寫入 Bash (~/.bashrc) 與 PowerShell ($PROFILE) 的環境設定（含 venv 自動啟動）
+# shell-env.ps1 - 寫入 Bash (~/.bashrc) 與 PowerShell ($PROFILE) 的環境設定（含 venv 自動啟動）
 # 執行：
 #   irm https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/main/shell-env.ps1 | iex
 # 以標記區塊管理，可重複執行（已存在就原地更新，不會重複寫入）。
 # 前提：標記區塊只由本腳本維護、不手動編輯；唯一要人填的是個人金鑰與憑證路徑（EXA_API_KEY、KEENABLE_API_KEY、GOOGLE_APPLICATION_CREDENTIALS）。
 #
-# ※※※ 本檔必須以 UTF-8 with BOM 儲存 ※※※
-# PS 5.1 對無 BOM 的 .ps1 以 ANSI 解析，中文註解亂碼會導致解析直接失敗。
+# 編碼：必須為 UTF-8 無 BOM（irm | iex 執行時含 BOM 會使第一行註解失效報錯；本機請用 pwsh 執行）
 
 # CurrentUserCurrentHost profile：WindowsPowerShell (PS5) 一律設定；pwsh (PowerShell 7+) 則在偵測到環境中有安裝時才加入
 $docDir = [Environment]::GetFolderPath('MyDocuments')

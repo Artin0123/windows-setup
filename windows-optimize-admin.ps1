@@ -1,4 +1,5 @@
-﻿# Optimize-All.ps1 - 一键优化脚本 (支持 irm | iex 版)
+# Optimize-All.ps1 - 一键优化脚本 (支持 irm | iex 版)
+# 編碼：必須為 UTF-8 無 BOM（irm | iex 執行時含 BOM 會使第一行註解失效報錯）
 
 # --- 1. 自动提权逻辑 (修复版) ---
 if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
