@@ -79,15 +79,6 @@ class Launcher {
         }
     }
 
-    static bool IsProcessRunning(string processName) {
-        var procs = Process.GetProcessesByName(processName);
-        try {
-            return procs.Length > 0;
-        } finally {
-            for (int i = 0; i < procs.Length; i++) procs[i].Dispose();
-        }
-    }
-
     static Process StartHidden(string exe, string args, string workDir) {
         if (!File.Exists(exe)) return null;
         try {
@@ -103,19 +94,12 @@ class Launcher {
     }
 
     static void Main() {
-        if (!IsProcessRunning("syncthing")) {
-            var sDir = FindTargetDir("syncthing", "syncthing.exe");
-            if (sDir != null) {
-                using (StartHidden(Path.Combine(sDir, "syncthing.exe"), "--no-console --no-browser", sDir)) {}
-            }
-        }
-
         if (!Directory.Exists("D:\\")) {
             var rDir = FindTargetDir("rclone", "rclone.exe");
             if (rDir != null) {
                 var rcloneProc = StartHidden(
                     Path.Combine(rDir, "rclone.exe"),
-                    "mount InfiniCLOUD: D: --vfs-disk-space-total-size 40G --vfs-cache-mode writes --dir-cache-time 1m --poll-interval 0 --vfs-cache-max-size 1G --network-mode --no-console --rc --rc-no-auth",
+                    "mount \"Google Drive\": D: --vfs-cache-mode full --vfs-cache-max-size 2G --dir-cache-time 48h --poll-interval 1m --network-mode --no-console --rc --rc-no-auth",
                     rDir
                 );
                 if (rcloneProc != null) {

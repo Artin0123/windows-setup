@@ -1,0 +1,40 @@
+# windows-setup
+
+個人 Windows 環境配置腳本與可攜式小工具集（PowerShell + `.NET Framework` `csc.exe` + Python / Tkinter）。
+
+> **注意**：本 repo 內的安裝與系統腳本（`install-exe.ps1`、`launcher.cs`、`ffmpeg.cs`、`shell-env.ps1`、`windows-optimize*.ps1`）皆配合個人路徑與使用習慣撰寫。若要單獨使用裡面的小工具，建議參考下表直接編譯或複製對應資料夾。
+
+---
+
+## 內容一覽
+
+### 獨立小工具
+
+| 工具                | 說明                      | 外部相依（需在 `PATH` 中）                  | 備註                                                  |
+| ------------------- | ------------------------- | ------------------------------------------- | ----------------------------------------------------- |
+| `media-downloader/` | 影音／磁力連結下載器 GUI  | `python`、`yt-dlp`、`aria2c`、選用 `ffmpeg` | 只有使用合併／轉檔參數時才需要 `ffmpeg`               |
+| `viewexif/`         | 雙欄圖片中繼資料檢視器    | `python`、`exiftool`                        | 支援拖放圖片或命令列帶入路徑                          |
+| `rclone-operator/`  | Rclone 傳輸與刪除操作介面 | `rclone`                                    | 編譯後產出 `rclone-transfer.exe`、`rclone-delete.exe` |
+
+### 建置與系統腳本
+
+* **`csc-build.cmd`**：免安裝 VS 的 `.NET Framework 4.x` (`csc.exe`) 編譯包裝腳本，會自動偵測並嵌入同名 `.ico`。
+* **`svg2ico.cs`**：將 `.svg` 批次轉為多尺寸 Windows `.ico`（16～256 px）。
+* **`launcher.cs`**：無黑窗開機啟動器，自動偵測 Scoop 路徑並掛載 `rclone`。
+* **`ffmpeg.cs`**：借用 Scoop 底下 `kdenlive` 內附 `ffmpeg.exe` 的 shim。
+* **`install-exe.ps1`**：個人用一鍵編譯、產生圖示、部署並註冊開機排程 `Scoop-Startup` 的腳本。
+* **`shell-env.ps1` / `windows-optimize*.ps1`**：終端環境與系統設定腳本。
+
+---
+
+## 單獨編譯方式
+
+1. （選用）編譯 `svg2ico.cs` 並執行以生成各資料夾的 `.ico`：
+   ```cmd
+   csc-build.cmd svg2ico.cs
+   svg2ico.exe
+   ```
+2. 使用 `csc-build.cmd` 編譯對應工具（執行期依賴 Python 的工具需保留同資料夾下的 `*.py`）：
+   * **media-downloader**：`csc-build.cmd media-downloader\media-downloader.cs`（與 `media-downloader\*.py` 放一起）
+   * **viewexif**：`csc-build.cmd viewexif\viewexif.cs`（與 `viewexif\*.py` 放一起）
+   * **rclone-operator**：`csc-build.cmd rclone-operator\rclone-operator.cs rclone-operator\rclone-core.cs rclone-operator\rclone-native.cs`
