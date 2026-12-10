@@ -15,8 +15,10 @@ def main():
     import gui
     import theme
     root = tk.Tk()
+    root.withdraw()  # 先隱藏建窗並套用深色標題列，避免 Win10 初次顯示為淺色
     theme.apply(root)
     gui.App(root)
+    root.deiconify()
     root.mainloop()
 
 

@@ -233,13 +233,14 @@ def set_icon(root):
 
 
 def apply_dark_titlebar(root):
-    """DWM 深色標題列（DWMWA_USE_IMMERSIVE_DARK_MODE = 20）；舊系統靜默忽略。
-    必須在視窗實體化後（update_idletasks 之後）呼叫。"""
+    """DWM 深色標題列（DWMWA_USE_IMMERSIVE_DARK_MODE = 20 / 19）；舊系統靜默忽略。
+    必須在視窗實體化後（update_idletasks 之後）呼叫，且建議於 deiconify 前呼叫。"""
     try:
         root.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
         value = ctypes.c_int(1)
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(
-            hwnd, 20, ctypes.byref(value), ctypes.sizeof(value))
+        if dwm(hwnd, 20, ctypes.byref(value), ctypes.sizeof(value)) != 0:
+            dwm(hwnd, 19, ctypes.byref(value), ctypes.sizeof(value))
     except Exception:
         pass

@@ -45,6 +45,7 @@ def main(argv=None):
     cfg = config.load(cfg_path)
 
     root = tk.Tk()
+    root.withdraw()  # 先隱藏建窗並套用深色標題列，避免 Win10 初次顯示為淺色
     root.title(f"Metadata: {os.path.basename(target)}")
     root.minsize(config.DEFAULT_WIDTH, config.DEFAULT_HEIGHT)
     root.configure(bg=viewer.BG)
@@ -72,6 +73,7 @@ def main(argv=None):
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     viewer.apply_dark_titlebar(root)
+    root.deiconify()
     v.val_text.focus_set()
     root.mainloop()
     return 0
