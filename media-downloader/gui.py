@@ -1360,8 +1360,7 @@ class App:
             return
         args = parsing.norm(self.var_args.get())
 
-        # 需確認的情境：第一次按下 → 狀態列提示，再按一次才真的開始（免彈窗）
-        confirm = None
+        # 需要合併/轉檔但未偵測到 ffmpeg 時直接阻擋
         if engine == config.ENGINE_YTDLP:
             fmt = parsing.get_format(args)
             toks = parsing.tokens(args)
@@ -1369,12 +1368,15 @@ class App:
                 parsing.has_token_option(toks, o) for o in _FFMPEG_OPTS
             )
             if needs and not self.tools.get("ffmpeg"):
-                confirm = (
-                    "ffmpeg",
-                    "未偵測到 ffmpeg，合併/轉檔可能失敗；再按一次「下載」繼續",
-                )
-        elif (
-            parsing.get_select_file(args)
+                self._dl_confirm = None
+                self._set_status("未偵測到 ffmpeg，無法進行合併或轉檔", theme.ERR)
+                return
+
+        # 需確認的情境：第一次按下 → 狀態列提示，再按一次才真的開始（免彈窗）
+        confirm = None
+        if (
+            engine != config.ENGINE_YTDLP
+            and parsing.get_select_file(args)
             and sum(1 for u in urls if magnet.is_magnet(u)) > 1
         ):
             confirm = (
