@@ -5,7 +5,7 @@ using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading;
 
-// 需以 winexe 編譯（setup.ps1 已指定），否則開機會閃出主控台視窗
+// 需以 winexe 編譯（install-exe.ps1 已指定），否則開機會閃出主控台視窗
 class Launcher {
     static readonly string ScoopRoot = GetScoopRoot();
 

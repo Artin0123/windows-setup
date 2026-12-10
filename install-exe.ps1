@@ -1,29 +1,28 @@
-﻿# setup.ps1 - 一鍵安裝入口（支援 irm | iex）
+﻿# install-exe.ps1 - 編譯並安裝 exe（支援 irm | iex）
 #
 #   執行：
-#     irm https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/main/setup.ps1 | iex
+#     irm https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/main/install-exe.ps1 | iex
 #
 # 流程：
 #   1. 下載 csc-build.cmd 與 .cs，編譯成 exe
-#   2. 搬到 %USERPROFILE%\portable-exe（launcher 並註冊開機排程）與 <scoop>\shims（ffmpeg、viewexif，動態偵測 Scoop 路徑）
-#   3. 獨立下載外部專案 Artin0123/key-dove 的 codex-proxy，自動生圖示、編譯並裝到 %USERPROFILE%\portable-exe\codex-proxy（找不到 python 或來源即略過）
-#   4. 依序執行 shell-env.ps1、windows-optimize.ps1（皆不需管理員）
-#   ※ 需要管理員的 windows-optimize-admin.ps1（含 hotkey）不在此流程，請另外執行，結尾會印出指令
+#   2. 搬到 %USERPROFILE%\uwu\portable-exe（launcher 並註冊開機排程）與 <scoop>\shims（ffmpeg、viewexif，動態偵測 Scoop 路徑）
+#   3. 獨立下載外部專案 Artin0123/key-dove 的 codex-proxy，自動生圖示、編譯並裝到 %USERPROFILE%\uwu\portable-exe\codex-proxy（找不到 python 或來源即略過）
 #
 # 選用環境變數：
-#   SETUP_STEPS   只跑部分步驟，逗號分隔：build,codex-proxy,task,shell,optimize（預設全部）
-#   SETUP_BRANCH  windows-setup 分支名稱（預設 main）
-#   CODEX_BRANCH  key-dove 分支名稱（預設 master）
+#   INSTALL_STEPS   只跑部分步驟，逗號分隔：build,codex-proxy,task（預設全部）
+#   INSTALL_BRANCH  windows-setup 分支名稱（預設 main）
+#   CODEX_BRANCH    key-dove 分支名稱（預設 master）
 
-function Invoke-WindowsSetup {
+function Invoke-InstallExe {
     $ErrorActionPreference = 'Stop'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $branch  = if ($env:SETUP_BRANCH) { $env:SETUP_BRANCH } else { 'main' }
-    $baseUrl = "https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/$branch"
-    $steps   = if ($env:SETUP_STEPS) { $env:SETUP_STEPS -split '[,\s]+' | Where-Object { $_ } } else { @('build', 'codex-proxy', 'task', 'shell', 'optimize') }
+    $branchRaw = if ($env:INSTALL_BRANCH) { $env:INSTALL_BRANCH } elseif ($env:SETUP_BRANCH) { $env:SETUP_BRANCH } else { 'main' }
+    $branch    = $branchRaw
+    $baseUrl   = "https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/$branch"
+    $stepsRaw  = if ($env:INSTALL_STEPS) { $env:INSTALL_STEPS } elseif ($env:SETUP_STEPS) { $env:SETUP_STEPS } else { '' }
+    $steps     = if ($stepsRaw) { $stepsRaw -split '[,\s]+' | Where-Object { $_ } } else { @('build', 'codex-proxy', 'task') }
 
-    $utf8Bom   = New-Object System.Text.UTF8Encoding($true)
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
     function Get-ScoopRoot {
@@ -51,13 +50,12 @@ function Invoke-WindowsSetup {
 
     $portableDir = Join-Path $env:USERPROFILE 'uwu\portable-exe'
     $shimsDir    = Join-Path (Get-ScoopRoot) 'shims'
-    $work        = Join-Path $env:TEMP 'windows-setup'
+    $work        = Join-Path $env:TEMP 'windows-setup-install-exe'
     $buildDir    = Join-Path $work 'build'
-    $scriptsDir  = Join-Path $work 'scripts'
 
     # 每次都重新建立乾淨的暫存資料夾
     if (Test-Path $work) { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }
-    New-Item -ItemType Directory -Path $buildDir, $scriptsDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $buildDir -Force | Out-Null
 
     function Get-Remote {
         param([string]$Name, [string]$Out)
@@ -66,16 +64,6 @@ function Invoke-WindowsSetup {
         } catch {
             throw "下載失敗：$Name $($_.Exception.Message)"
         }
-    }
-
-    # .ps1：去掉可能的 BOM 後，以「UTF-8 含 BOM」存檔，Windows PowerShell 5.1 才不會把中文當成 ANSI 讀壞
-    function Get-RemoteScript {
-        param([string]$Name)
-        $path = Join-Path $scriptsDir $Name
-        Get-Remote $Name $path
-        $text = [IO.File]::ReadAllText($path, $utf8NoBom).TrimStart([char]0xFEFF)
-        [IO.File]::WriteAllText($path, $text, $utf8Bom)
-        return $path
     }
 
     function Build-Cs {
@@ -119,7 +107,7 @@ function Invoke-WindowsSetup {
 
     # ---------------------------------------------------------------- 1 + 2. 編譯並搬移
     if ($steps -contains 'build') {
-        Write-Host '=== [1/4] 編譯並搬移 exe ===' -ForegroundColor Cyan
+        Write-Host '=== [1/3] 編譯並搬移 exe ===' -ForegroundColor Cyan
 
         Ensure-CscBuild | Out-Null
 
@@ -140,7 +128,7 @@ function Invoke-WindowsSetup {
 
     # ---------------------------------------------------------------- codex-proxy（外部專案：Artin0123/key-dove）
     if ($steps -contains 'codex-proxy') {
-        Write-Host '=== [2/4] codex-proxy ===' -ForegroundColor Cyan
+        Write-Host '=== [2/3] codex-proxy ===' -ForegroundColor Cyan
 
         # 偵測可用的 Python 3（逐一測試 PATH 中的 python.exe，自動跳過未安裝的 Microsoft Store 假捷徑）
         $pyExe = $null
@@ -214,6 +202,7 @@ function Invoke-WindowsSetup {
 
     # ---------------------------------------------------------------- launcher 開機排程
     if ($steps -contains 'task') {
+        Write-Host '=== [3/3] launcher 開機排程 ===' -ForegroundColor Cyan
         $launcher = Join-Path $portableDir 'launcher.exe'
         if (Test-Path $launcher) {
             try {
@@ -234,28 +223,9 @@ function Invoke-WindowsSetup {
     }
 
     # 編譯用的暫存檔不再需要
-    Remove-Item $buildDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 
-    $psExe = (Get-Process -Id $PID).Path     # 用目前這個 PowerShell 跑子腳本，$PROFILE 才會和你平常用的一致
-
-    # ---------------------------------------------------------------- shell-env（.bashrc / $PROFILE 環境設定 + venv 自動啟動，可重複執行）
-    if ($steps -contains 'shell') {
-        Write-Host '=== [3/4] shell-env ===' -ForegroundColor Cyan
-        $shellEnv = Get-RemoteScript 'shell-env.ps1'
-        & $psExe -NoProfile -ExecutionPolicy Bypass -File $shellEnv
-        if ($LASTEXITCODE -ne 0) { Write-Host "  [失敗] shell-env.ps1 結束碼 $LASTEXITCODE" -ForegroundColor Red }
-    }
-
-    # ---------------------------------------------------------------- windows-optimize
-    if ($steps -contains 'optimize') {
-        Write-Host '=== [4/4] windows-optimize ===' -ForegroundColor Cyan
-        $optA = Get-RemoteScript 'windows-optimize.ps1'    # 免管理員（結尾會重啟檔案總管並 Pause）
-        & $psExe -NoProfile -ExecutionPolicy Bypass -File $optA
-    }
-
-    Write-Host '完成（以上皆未使用管理員權限）。' -ForegroundColor Cyan
-    Write-Host '需要管理員的優化與 hotkey 請另外執行：' -ForegroundColor Yellow
-    Write-Host "  irm $baseUrl/windows-optimize-admin.ps1 | iex" -ForegroundColor Yellow
+    Write-Host 'exe 安裝完成。' -ForegroundColor Cyan
 }
 
-Invoke-WindowsSetup
+Invoke-InstallExe

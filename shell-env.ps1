@@ -1,4 +1,6 @@
 ﻿# shell-env.ps1 - 寫入 Bash (~/.bashrc) 與 PowerShell ($PROFILE) 的環境設定（含 venv 自動啟動）
+# 執行：
+#   irm https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/main/shell-env.ps1 | iex
 # 以標記區塊管理，可重複執行（已存在就原地更新，不會重複寫入）。
 # 前提：標記區塊只由本腳本維護、不手動編輯；唯一要人填的是個人金鑰與憑證路徑（EXA_API_KEY、KEENABLE_API_KEY、GOOGLE_APPLICATION_CREDENTIALS）。
 #
