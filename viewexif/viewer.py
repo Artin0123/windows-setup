@@ -22,12 +22,15 @@ SCROLL_ACTIVE = "#3F3F3F"
 
 
 def apply_dark_titlebar(root):
-    root.update_idletasks()
-    hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
-    val = ctypes.c_int(1)
-    ctypes.windll.dwmapi.DwmSetWindowAttribute(
-        hwnd, 20, ctypes.byref(val), ctypes.sizeof(val)
-    )
+    try:
+        root.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
+        val = ctypes.c_int(1)
+        if dwm(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val)) != 0:
+            dwm(hwnd, 19, ctypes.byref(val), ctypes.sizeof(val))
+    except Exception:
+        pass
 
 
 def apply_scrollbar_theme(root):
