@@ -1,4 +1,4 @@
-﻿# install-exe.ps1 - 編譯並安裝 exe（支援 irm | iex）
+# install-exe.ps1 - 編譯並安裝 exe（支援 irm | iex）
 # 編碼：必須為 UTF-8 無 BOM（irm | iex 執行時含 BOM 會使第一行註解失效報錯）
 #
 #   執行：

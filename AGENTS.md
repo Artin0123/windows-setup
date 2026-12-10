@@ -1,0 +1,2 @@
+- All `.ps1` files in this repo MUST use **UTF-8 without BOM** (never `utf-8-bom`). `irm <url> | iex` in Windows PowerShell 5.1 fails on line 1 if a BOM (`EF BB BF`) is present.
+- After editing any `.ps1` file with an editor or file tool, verify its first 3 bytes are NOT `EF BB BF` and strip the BOM if a tool re-introduced it.
