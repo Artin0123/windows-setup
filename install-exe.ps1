@@ -175,9 +175,8 @@ function Invoke-InstallExe {
                 $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $user
                 $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
                 $action    = New-ScheduledTaskAction -Execute $launcher
-                # 沿用舊名稱，會直接取代 scoop.ps1 時代建立的排程
-                Register-ScheduledTask -TaskName 'Scoop-Startup' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-                Write-Host '  [OK] 已註冊開機排程 Scoop-Startup' -ForegroundColor Green
+                Register-ScheduledTask -TaskName 'Rclone-Startup' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+                Write-Host '  [OK] 已註冊開機排程 Rclone-Startup' -ForegroundColor Green
             } catch {
                 Write-Host "  [失敗] 註冊排程：$($_.Exception.Message)" -ForegroundColor Red
             }

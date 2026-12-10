@@ -22,7 +22,7 @@
 * **`svg2ico.cs`**：將 `.svg` 批次轉為多尺寸 Windows `.ico`（16～256 px）。
 * **`launcher.cs`**：無黑窗開機啟動器，自動偵測 Scoop 路徑並掛載 `rclone`。
 * **`ffmpeg.cs`**：借用 Scoop 底下 `kdenlive` 內附 `ffmpeg.exe` 的 shim。
-* **`install-exe.ps1`**：個人用一鍵編譯、產生圖示、部署並註冊開機排程 `Scoop-Startup` 的腳本。
+* **`install-exe.ps1`**：個人用一鍵編譯、產生圖示、部署並註冊開機排程 `Rclone-Startup` 的腳本。
 * **`shell-env.ps1` / `windows-optimize*.ps1`**：終端環境與系統設定腳本。
 
 ---
