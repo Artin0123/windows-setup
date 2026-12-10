@@ -1,4 +1,6 @@
 ﻿# Win10 优化 - A脚本 (免管理员权限)
+# 執行：
+#   irm https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/main/windows-optimize.ps1 | iex
 # 包含：1.禁用Bing搜索 2.禁用文件夹自动发现
 # 效果：开始菜单秒开 + 大文件夹不卡绿条
 
