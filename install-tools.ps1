@@ -1,20 +1,20 @@
-# install-exe.ps1 - 編譯並安裝 exe（支援 irm | iex）
+# install-tools.ps1 - 編譯並安裝工具（支援 irm | iex）
 # 編碼：必須為 UTF-8 無 BOM（irm | iex 執行時含 BOM 會使第一行註解失效報錯）
 #
 #   執行：
-#     irm https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/main/install-exe.ps1 | iex
+#     irm https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/main/install-tools.ps1 | iex
 #
 # 流程：
 #   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd 編譯成 exe
-#   2. 搬到 %USERPROFILE%\uwu\portable-exe（launcher 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、agy-switch、rc 含執行期檔案，並將 portable-exe\rc 加入使用者 PATH）與 <scoop>\shims（ffmpeg，動態偵測 Scoop 路徑）
-#   3. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-exe\codex-proxy
+#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、agy-switch、rc 含執行期檔案；rc 的 PATH 設定改由 shell-env.ps1 處理）與 <scoop>\shims（ffmpeg，動態偵測 Scoop 路徑）
+#   3. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
 #
 # 選用環境變數：
 #   INSTALL_STEPS   只跑部分步驟，逗號分隔：build,codex-proxy,task（預設全部）
 #   INSTALL_BRANCH  windows-setup 分支名稱（預設 main）
 #   CODEX_BRANCH    key-dove 分支名稱（預設 master）
 
-function Invoke-InstallExe {
+function Invoke-InstallTools {
     $prevProgress = $ProgressPreference
     $prevEAP = $ErrorActionPreference
     $ProgressPreference = 'SilentlyContinue' # PS 5 的進度條會嚴重拖慢 Invoke-WebRequest / Expand-Archive
@@ -53,9 +53,9 @@ function Invoke-InstallExe {
         return "$env:USERPROFILE\scoop"
     }
 
-    $portableDir = Join-Path $env:USERPROFILE 'uwu\portable-exe'
+    $portableDir = Join-Path $env:USERPROFILE 'uwu\portable-tools'
     $shimsDir    = Join-Path (Get-ScoopRoot) 'shims'
-    $work        = Join-Path $env:TEMP 'windows-setup-install-exe'
+    $work        = Join-Path $env:TEMP 'windows-setup-install-tools'
     $buildDir    = Join-Path $work 'build'
 
     # 每次都重新建立乾淨的暫存資料夾
@@ -147,11 +147,11 @@ function Invoke-InstallExe {
             }
         }
 
-        # 部署 rc（純 Python + Web 設定介面，不需編譯）並加入使用者 PATH
+        # 部署 rc（純 Python + Web 設定介面，不需編譯；PATH 由 shell-env.ps1 處理）
         $rcSrc  = Join-Path $repoDir 'rc'
         $rcDest = Join-Path $portableDir 'rc'
         if (Test-Path $rcSrc) {
-            Write-Host '-> rc（同步腳本與網頁介面並加入 PATH）' -ForegroundColor Yellow
+            Write-Host '-> rc（同步腳本與網頁介面）' -ForegroundColor Yellow
             New-Item -ItemType Directory -Path $rcDest -Force | Out-Null
             Get-ChildItem $rcSrc -File | ForEach-Object {
                 Copy-Item $_.FullName (Join-Path $rcDest $_.Name) -Force
@@ -165,27 +165,6 @@ function Invoke-InstallExe {
                 }
             }
             Write-Host "  [OK] $rcDest" -ForegroundColor Green
-
-            $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-            $pathEntries = if ($userPath) { @($userPath -split ';' | Where-Object { $_ }) } else { @() }
-            $rcNorm = $rcDest.TrimEnd('\')
-            $hasRcPath = $false
-            foreach ($entry in $pathEntries) {
-                if ($entry.Trim().Trim('"').TrimEnd('\').Equals($rcNorm, [StringComparison]::OrdinalIgnoreCase)) {
-                    $hasRcPath = $true
-                    break
-                }
-            }
-            if (-not $hasRcPath) {
-                $newUserPath = if ($pathEntries.Count -gt 0) { ($pathEntries + $rcDest) -join ';' } else { $rcDest }
-                [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
-                Write-Host "  [OK] 已加入使用者 PATH：$rcDest" -ForegroundColor Green
-            } else {
-                Write-Host "  [略過] 使用者 PATH 已包含：$rcDest" -ForegroundColor Yellow
-            }
-            if (($env:PATH -split ';' | ForEach-Object { $_.Trim().Trim('"').TrimEnd('\') }) -notcontains $rcNorm) {
-                $env:PATH = "$env:PATH;$rcDest"
-            }
         }
     }
 
@@ -230,11 +209,11 @@ function Invoke-InstallExe {
     # 編譯用的暫存檔不再需要
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 
-    Write-Host 'exe 安裝完成。' -ForegroundColor Cyan
+    Write-Host '工具安裝完成。' -ForegroundColor Cyan
     } finally {
         $ProgressPreference = $prevProgress
         $ErrorActionPreference = $prevEAP
     }
 }
 
-Invoke-InstallExe
+Invoke-InstallTools

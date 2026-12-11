@@ -1,4 +1,4 @@
-﻿# shell-env.ps1 - 寫入 Bash (~/.bashrc) 與 PowerShell ($PROFILE) 的環境設定（含 venv 自動啟動）
+# shell-env.ps1 - 寫入 Bash (~/.bashrc) 與 PowerShell ($PROFILE) 的環境設定（含 venv 自動啟動）
 # 執行：
 #   irm https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/main/shell-env.ps1 | iex
 # 以標記區塊管理，可重複執行（已存在就原地更新，不會重複寫入）。
@@ -188,6 +188,12 @@ if ([string]::IsNullOrWhiteSpace($env:GOOGLE_CLOUD_PROJECT) -and
         $__gacMatch = [regex]::Match($__gacText, '"project_id"\s*:\s*"([^"]+)"')
         if ($__gacMatch.Success) { $env:GOOGLE_CLOUD_PROJECT = $__gacMatch.Groups[1].Value }
     } catch { }
+}
+
+# rc（AI 自動生成 Git Commit CLI）：僅於 PowerShell 載入時加入 PATH，不寫入系統環境變數
+$__rcDir = "$HOME\uwu\portable-tools\rc"
+if ([IO.Directory]::Exists($__rcDir) -and (($env:Path -split ';') -notcontains $__rcDir)) {
+    $env:Path = "$env:Path;$__rcDir"
 }
 
 __HEADLESS_SNIPPET__
