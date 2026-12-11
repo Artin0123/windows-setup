@@ -279,36 +279,9 @@ class SplitArgsTests(unittest.TestCase):
                          ["-o", "%(title)s.%(ext)s"])
 
 
-# ==================================================================== ParseUrls
+# ==================================================================== BatchFile
 
-class ParseUrlsTests(unittest.TestCase):
-
-    def test_filter_dedup_comments(self):
-        text = ("# 註解行\n"
-                "https://a.com/1\n"
-                "HTTPS://A.COM/1\n"                    # 去重（不分大小寫）
-                "http://b.com/x?y=1\n"
-                "ftp://c.com\n"                        # 非 http(s) 丟棄
-                "javascript:alert(1)\n"
-                "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567\n"
-                "不是連結\n")
-        self.assertEqual(parsing.parse_urls(text), [
-            "https://a.com/1",
-            "http://b.com/x?y=1",
-            "magnet:?xt=urn:btih:0123456789ABCDEF0123456789ABCDEF01234567"])
-
-    def test_comment_token_ignored(self):
-        # "#" 註解以 token 為單位：井號開頭的整個 token 忽略，同列後續 token 不受影響
-        self.assertEqual(parsing.parse_urls("#https://a.com/1 https://b.com/2"),
-                         ["https://b.com/2"])
-
-    def test_quote_sanitized(self):
-        self.assertEqual(parsing.parse_urls('https://x/"evil'),
-                         ["https://x/%22evil"])
-
-    def test_magnet_requires_valid_hash(self):
-        bad = "magnet:?xt=urn:btih:" + "a" * 39        # 39 位 → 無效
-        self.assertEqual(parsing.parse_urls(bad), [])
+class BatchFileTests(unittest.TestCase):
 
     def test_write_batch_file_no_bom(self):
         tmp = tempfile.mkdtemp(prefix="md-batch-")
@@ -1426,7 +1399,7 @@ class GuiStage3Tests(unittest.TestCase):
             self.assertIsNone(theme._paste_first_line(ev))
 
     def test_batch_paste_downloads_every_entry(self):
-        """貼上剪貼簿：依每行內容原樣傳入（不過濾 # 也不去重），按下載照原序寫進 batch。"""
+        """貼上剪貼簿：逐行清理空白與去重（保留原順序，不過濾格式），按下載照原序寫進 batch。"""
         out_tmp = tempfile.mkdtemp(prefix="md-out-")
         self.addCleanup(shutil.rmtree, out_tmp, ignore_errors=True)
         app = self.make_app(engine="aria2c")
@@ -1438,7 +1411,7 @@ class GuiStage3Tests(unittest.TestCase):
         with mock.patch.object(app.root, "clipboard_get", return_value=clip):
             app.on_batch_paste()
         self.assertEqual(app.btn_batch.cget("text"), "清除")
-        self.assertEqual(app.urls(), ["# 註解保留", "https://a.com/1", "https://a.com/1",
+        self.assertEqual(app.urls(), ["# 註解保留", "https://a.com/1",
                                       "magnet:?xt=urn:btih:" + "0" * 40])
 
         class FakeJob:
@@ -1462,7 +1435,6 @@ class GuiStage3Tests(unittest.TestCase):
                 content = f.read()
             self.assertEqual(content,
                              ("# 註解保留\r\n"
-                              "https://a.com/1\r\n"
                               "https://a.com/1\r\n"
                               "magnet:?xt=urn:btih:" + "0" * 40 + "\r\n"
                               ).encode("utf-8"))
@@ -1618,14 +1590,16 @@ class GuiStage3Tests(unittest.TestCase):
         self.assertEqual(app.urls(), [])
 
     def test_load_list_gates(self):
-        """只有單行直接輸入恰好一個連結才能列格式：空 / 多連結 / 多行 → 提示不彈窗。"""
+        """只有單行直接輸入連結才能列格式：空 / 批量模式 → 提示不彈窗。"""
         app = self.make_app()
         app.on_load_list()
         self.assertEqual(app.var_fmt_status.get(), "請先輸入連結")
-        app.var_links.set("https://a.com/1 https://b.com/2")   # 多連結 → 擋
+        with mock.patch.object(app.root, "clipboard_get",
+                               return_value="https://a.com/1\r\nhttps://b.com/2"):
+            app.on_batch_paste()
         app.on_load_list()
-        self.assertIn("多個連結", app.var_fmt_status.get())
-        app.var_links.set('"https://a.com/1"')      # 剝標準引號後照常放行
+        self.assertIn("批量模式", app.var_fmt_status.get())
+        app.var_links.set("  https://a.com/1  ")      # 去頭尾空白後放行
         with mock.patch.object(app, "_load_formats_ytdlp") as lf:
             app.on_load_list()
             lf.assert_called_once_with("https://a.com/1")
@@ -2012,7 +1986,10 @@ class GuiStage3Tests(unittest.TestCase):
         h = "5e" * 20
         url = "magnet:?xt=urn:btih:" + h
         cached = os.path.join(tempfile.gettempdir(), "md-test-cache.torrent")
-        app = self.make_app(engine="aria2c", links=url + " https://b.com/2")
+        app = self.make_app(engine="aria2c")
+        with mock.patch.object(app.root, "clipboard_get",
+                               return_value=url + "\r\nhttps://b.com/2\r\n"):
+            app.on_batch_paste()
         app.torrent_cache[h] = cached
         out_tmp = tempfile.mkdtemp(prefix="md-out-")
         self.addCleanup(shutil.rmtree, out_tmp, ignore_errors=True)

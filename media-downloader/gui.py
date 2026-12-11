@@ -7,7 +7,6 @@
 測試可經 tools / cfg 參數注入假環境（cfg 注入時不落盤）。
 """
 
-import atexit
 import os
 import queue
 import re
@@ -237,7 +236,6 @@ class App:
         self._temp_root = os.path.join(
             tempfile.gettempdir(), "media-downloader-%d" % os.getpid()
         )
-        atexit.register(shutil.rmtree, self._temp_root, True)
 
         # ----- 頂部操作列（連結輸入 + 貼上剪貼簿 + 下載鈕）
         top = ttk.Frame(root)
@@ -300,6 +298,8 @@ class App:
         self.var_outdir.trace_add("write", self._on_outdir_changed)
         self.ent_outdir = theme.dark_entry(root, textvariable=self.var_outdir)
         self.ent_outdir.grid(row=3, column=1, sticky="nsew", pady=(0, GAP))
+        self.ent_outdir.bind("<FocusOut>", lambda _e: self.save_path())
+        self.ent_outdir.bind("<Return>", lambda _e: self.save_path())
         outbtns = ttk.Frame(root)
         outbtns.grid(row=3, column=2, sticky="e", padx=(GAP, EDGE), pady=(0, GAP))
         self.btn_choose_outdir = ttk.Button(
@@ -682,9 +682,8 @@ class App:
     # -------------------------------------------------- 載入清單（背景拉取）
 
     def on_load_list(self):
-        """載入清單：只有「直接輸入恰好一個連結」才能列格式；
-        清單檔路徑與多個連結一律不提供（提示寫在狀態列，不彈窗）。
-        多行貼上在輸入時已整份退回（見 _on_links_modified）。"""
+        """載入清單：只有「單行連結框直接輸入」才能列格式；
+        批量模式與空連結一律不提供（提示寫在狀態列，不彈窗）。"""
         if self._loading:
             return
         exe = self.tools.get(
@@ -697,10 +696,8 @@ class App:
         if not url:  # 列不出來的原因逐一提示（不彈窗）
             if self._batch_urls:
                 self.var_fmt_status.set("批量模式：不可列出格式")
-            elif not self.var_links.get().strip():
-                self.var_fmt_status.set("請先輸入連結")
             else:
-                self.var_fmt_status.set("多個連結：不可列出格式")
+                self.var_fmt_status.set("請先輸入連結")
             return
         if self.var_engine.get() == config.ENGINE_ARIA2:
             if magnet.is_magnet(url):
@@ -1007,15 +1004,16 @@ class App:
         t = self.tree_options
         opts = self.cfg["options"]
         cur_toks = parsing.tokens(self.var_args.get())
+        opt_toks = [parsing.tokens(o["args"]) for o in opts]
         t.selection_set(
             [
                 iid
                 for i, iid in enumerate(t.get_children())
-                if i < len(opts) and self._is_option_on(opts[i], cur_toks)
+                if i < len(opts) and self._is_option_on(opts[i], cur_toks, opt_toks)
             ]
         )
 
-    def _is_option_on(self, o, cur=None):
+    def _is_option_on(self, o, cur=None, opt_toks=None):
         """已套用判定（token 級）：選項 token 序列連續出現在參數列中，且沒有
         「更長且包含它」的其他選項也套用著（最具體者優先）。
         cur 可傳已切好的 token tuple 或字串（預設讀參數列現值）。"""
@@ -1026,8 +1024,10 @@ class App:
         want = parsing.tokens(o["args"])
         if not parsing.contains(cur, want):
             return False
-        for p in self.cfg["options"]:
-            pt = parsing.tokens(p["args"])
+        opts = self.cfg["options"]
+        if opt_toks is None:
+            opt_toks = [parsing.tokens(p["args"]) for p in opts]
+        for p, pt in zip(opts, opt_toks):
             if (
                 p is not o
                 and len(pt) > len(want)
@@ -1232,14 +1232,6 @@ class App:
 
     # ================================================== 連結 / 批量剪貼簿 / 參數列變動
 
-    @staticmethod
-    def _strip_quotes(text):
-        """去掉頭尾空白與成對標準引號。"""
-        s = (text or "").strip()
-        while len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
-            s = s[1:-1].strip()
-        return s
-
     def _clear_batch(self):
         if self._batch_urls:
             self._batch_urls = []
@@ -1256,10 +1248,10 @@ class App:
             text = self.root.clipboard_get()
         except tk.TclError:
             text = ""
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        if not lines:
+        if not text.strip():
             self._set_status("剪貼簿是空的", theme.ERR)
             return
+        lines = list(dict.fromkeys(ln.strip() for ln in text.splitlines() if ln.strip()))
         if len(lines) == 1:
             self.var_links.set(lines[0])
             self._set_status("已貼上 1 行連結", theme.DIM)
@@ -1273,10 +1265,11 @@ class App:
         self._set_status("已從剪貼簿載入 %d 行，按「下載」開始" % len(lines), theme.DIM)
 
     def urls(self):
-        """取得要下載的連結清單：批量模式讀記憶體清單；否則解析單行連結框。"""
+        """取得要下載的連結清單：批量模式讀記憶體清單；否則取單行連結框（去頭尾空白）。"""
         if self._batch_urls:
             return list(self._batch_urls)
-        return parsing.parse_urls(self._strip_quotes(self.var_links.get()))
+        s = self.var_links.get().strip()
+        return [s] if s else []
 
     def first_link(self):
         u = self.urls()
@@ -1300,7 +1293,7 @@ class App:
                 self._set_args(parsing.set_select_file(a, ""))
             self._fmt_columns_for_engine()
             return
-        if self._strip_quotes(self.var_links.get()) != self.fmt_source:
+        if self.var_links.get().strip() != self.fmt_source:
             self._reset_formats()
 
     def _set_args(self, text):
@@ -1539,10 +1532,11 @@ class App:
             return
         p = os.path.normpath(chosen)
         self.var_outdir.set(p)
+        self.save_path()
         self._set_status("已儲存下載位置：%s" % p, theme.DIM)
 
     def _on_outdir_changed(self, *_):
-        """位置欄文字變動：自動剝除頭尾引號，並將合法路徑或空白自動存回 config。"""
+        """位置欄文字變動：自動剝除頭尾引號（實際存檔交由 FocusOut / Return / 下載 / 關窗）。"""
         if self._updating_outdir:
             return
         raw = self.var_outdir.get()
@@ -1561,7 +1555,6 @@ class App:
                     self.ent_outdir.icursor("end")
                 finally:
                     self._updating_outdir = False
-        self.save_path()
 
     def save_path(self):
         """路徑確認（下載 / 開啓位置 / 關窗）：欄位内容合法就同步存回 config；

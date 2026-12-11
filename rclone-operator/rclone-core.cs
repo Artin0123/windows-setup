@@ -42,11 +42,12 @@ namespace RcloneOperator
         public string UploadDir = "";
         public bool AutoDetected = false;
         public readonly List<MountInfo> Mounts = new List<MountInfo>();
+        private readonly object _mountLock = new object();
         private string _lastPidSig = null;
 
         public bool HasLiveMounts { get { return Mounts.Count > 0; } }
 
-        public static Config Load(string exeDir)
+        public static Config Load(string exeDir, bool skipRefresh)
         {
             Config c = new Config();
             c.FilePath = string.IsNullOrEmpty(exeDir) ? FileName : Path.Combine(exeDir, FileName);
@@ -74,14 +75,17 @@ namespace RcloneOperator
                 catch { }
             }
 
-            bool updated;
-            if (c.RefreshMounts(out updated))
+            if (!skipRefresh)
             {
-                if (updated || !exists) { c.AutoDetected = updated; c.Save(); }
-            }
-            else if (!exists)
-            {
-                c.Save();
+                bool updated;
+                if (c.RefreshMounts(out updated))
+                {
+                    if (updated || !exists) { c.AutoDetected = updated; c.Save(); }
+                }
+                else if (!exists)
+                {
+                    c.Save();
+                }
             }
             return c;
         }
@@ -112,41 +116,44 @@ namespace RcloneOperator
 
         public bool RefreshMounts(out bool configUpdated)
         {
-            configUpdated = false;
-            string sig = GetRclonePidSignature();
-            if (sig != null && sig == _lastPidSig)
-                return Mounts.Count > 0;
-
-            _lastPidSig = sig;
-            Mounts.Clear();
-            if (sig == "") return false;
-
-            HashSet<char> liveDrives = GetLiveRcloneDrives();
-            if (liveDrives.Count == 0) return false;
-
-            List<string> knownRemotes = QueryKnownRemotes();
-            Mounts.AddRange(QueryRunningMounts(liveDrives, knownRemotes));
-            if (Mounts.Count == 0) return false;
-
-            MountInfo primary = Mounts[0];
-            string newRemote = primary.Remote;
-            string newDrive = primary.Drive.ToString();
-
-            if (!string.Equals(Remote ?? "", newRemote, StringComparison.Ordinal) ||
-                !string.Equals(RemoteDrives ?? "", newDrive, StringComparison.OrdinalIgnoreCase))
+            lock (_mountLock)
             {
-                Remote = newRemote;
-                RemoteDrives = newDrive;
-                configUpdated = true;
-            }
+                configUpdated = false;
+                string sig = GetRclonePidSignature();
+                if (sig != null && sig == _lastPidSig)
+                    return Mounts.Count > 0;
 
-            if (string.IsNullOrEmpty(UploadDir))
-            {
-                UploadDir = newDrive + ":\\";
-                configUpdated = true;
-            }
+                _lastPidSig = sig;
+                Mounts.Clear();
+                if (sig == "") return false;
 
-            return true;
+                HashSet<char> liveDrives = GetLiveRcloneDrives();
+                if (liveDrives.Count == 0) return false;
+
+                List<string> knownRemotes = QueryKnownRemotes();
+                Mounts.AddRange(QueryRunningMounts(liveDrives, knownRemotes));
+                if (Mounts.Count == 0) return false;
+
+                MountInfo primary = Mounts[0];
+                string newRemote = primary.Remote;
+                string newDrive = primary.Drive.ToString();
+
+                if (!string.Equals(Remote ?? "", newRemote, StringComparison.Ordinal) ||
+                    !string.Equals(RemoteDrives ?? "", newDrive, StringComparison.OrdinalIgnoreCase))
+                {
+                    Remote = newRemote;
+                    RemoteDrives = newDrive;
+                    configUpdated = true;
+                }
+
+                if (string.IsNullOrEmpty(UploadDir))
+                {
+                    UploadDir = newDrive + ":\\";
+                    configUpdated = true;
+                }
+
+                return true;
+            }
         }
 
         private static HashSet<char> GetLiveRcloneDrives()
@@ -172,25 +179,39 @@ namespace RcloneOperator
             List<string> remotes = new List<string>();
             try
             {
-                Process p = new Process();
-                p.StartInfo = new ProcessStartInfo
+                using (Process p = new Process())
                 {
-                    FileName = "rclone",
-                    Arguments = "listremotes",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    StandardOutputEncoding = Encoding.UTF8
-                };
-                p.Start();
-                string output = p.StandardOutput.ReadToEnd();
-                p.WaitForExit(3000);
-                foreach (string raw in (output ?? "").Replace("\r\n", "\n").Split('\n'))
-                {
-                    string r = raw.Trim();
-                    if (r.Length > 0) remotes.Add(r);
+                    p.StartInfo = new ProcessStartInfo
+                    {
+                        FileName = "rclone",
+                        Arguments = "listremotes",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        StandardOutputEncoding = Encoding.UTF8
+                    };
+                    StringBuilder sb = new StringBuilder();
+                    p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null) lock (sb) { sb.AppendLine(e.Data); }
+                    };
+                    p.Start();
+                    p.BeginOutputReadLine();
+                    if (!p.WaitForExit(3000))
+                    {
+                        try { p.Kill(); } catch { }
+                        return remotes;
+                    }
+                    p.WaitForExit();
+                    string output;
+                    lock (sb) { output = sb.ToString(); }
+                    foreach (string raw in output.Replace("\r\n", "\n").Split('\n'))
+                    {
+                        string r = raw.Trim();
+                        if (r.Length > 0) remotes.Add(r);
+                    }
+                    remotes.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
                 }
-                remotes.Sort(delegate(string a, string b) { return b.Length.CompareTo(a.Length); });
             }
             catch { }
             return remotes;
@@ -415,42 +436,46 @@ namespace RcloneOperator
         private int Exec(string arguments, Action<string> onLine, out string errMsg)
         {
             errMsg = null;
-            Process p = new Process();
-            p.StartInfo = new ProcessStartInfo
+            using (Process p = new Process())
             {
-                FileName = "rclone",
-                Arguments = arguments,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8
-            };
-            try { p.StartInfo.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); } catch { }
+                p.StartInfo = new ProcessStartInfo
+                {
+                    FileName = "rclone",
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8
+                };
+                try { p.StartInfo.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); } catch { }
 
-            DataReceivedEventHandler h = delegate(object s, DataReceivedEventArgs e)
-            {
-                if (e.Data != null && onLine != null) onLine(e.Data);
-            };
-            p.OutputDataReceived += h;
-            p.ErrorDataReceived += h;
+                DataReceivedEventHandler h = delegate(object s, DataReceivedEventArgs e)
+                {
+                    if (e.Data != null && onLine != null) onLine(e.Data);
+                };
+                p.OutputDataReceived += h;
+                p.ErrorDataReceived += h;
 
-            try
-            {
-                p.Start();
-                lock (_procLock) { _current = p; }
-                p.BeginOutputReadLine();
-                p.BeginErrorReadLine();
-                p.WaitForExit();
-                lock (_procLock) { _current = null; }
-                return p.ExitCode;
-            }
-            catch (Exception ex)
-            {
-                lock (_procLock) { _current = null; }
-                errMsg = ex.Message;
-                return -1;
+                try
+                {
+                    p.Start();
+                    lock (_procLock) { _current = p; }
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    p.WaitForExit();
+                    return p.ExitCode;
+                }
+                catch (Exception ex)
+                {
+                    errMsg = ex.Message;
+                    return -1;
+                }
+                finally
+                {
+                    lock (_procLock) { _current = null; }
+                }
             }
         }
 
@@ -482,9 +507,21 @@ namespace RcloneOperator
                 string output = err ?? sb.ToString();
 
                 string bad = null;
-                foreach (Match m in Regex.Matches(output, "\"((?:[^\"\\\\]|\\\\.)*)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\""))
+                Match errM = Regex.Match(output, "\"error\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+                if (errM.Success)
                 {
-                    if (m.Groups[1].Value == "error" || m.Groups[2].Value != "OK") { bad = m.Groups[2].Value; break; }
+                    bad = Regex.Unescape(errM.Groups[1].Value);
+                }
+                else
+                {
+                    Match resM = Regex.Match(output, "\"result\"\\s*:\\s*\\{([^}]*)\\}");
+                    if (resM.Success)
+                    {
+                        foreach (Match m in Regex.Matches(resM.Groups[1].Value, "\"((?:[^\"\\\\]|\\\\.)*)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\""))
+                        {
+                            if (m.Groups[2].Value != "OK") { bad = Regex.Unescape(m.Groups[2].Value); break; }
+                        }
+                    }
                 }
 
                 if (code == 0 && bad == null)
@@ -731,8 +768,7 @@ namespace RcloneOperator
 
         public static string Q(string s)
         {
-            string t = s ?? "";
-            if (t.EndsWith("\\")) t += "\\";
+            string t = Regex.Replace(s ?? "", @"(\\+)$", "$1$1");
             return "\"" + t + "\"";
         }
     }

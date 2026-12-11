@@ -85,8 +85,7 @@ class Launcher {
             return Process.Start(new ProcessStartInfo(exe, args) {
                 WorkingDirectory = workDir,
                 CreateNoWindow = true,
-                UseShellExecute = false,
-                WindowStyle = ProcessWindowStyle.Hidden
+                UseShellExecute = false
             });
         } catch {
             return null;

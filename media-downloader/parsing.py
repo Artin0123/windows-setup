@@ -1,6 +1,6 @@
-"""參數字串、Windows 參數切分、連結解析與 yt-dlp 格式表解析（純邏輯模組，不得匯入任何 UI 套件）。
+"""參數字串、Windows 參數切分、暫存清單檔與 yt-dlp 格式表解析（純邏輯模組，不得匯入任何 UI 套件）。
 
-依賴方向：parsing → magnet（ParseUrls 需要 IsMagnet）；不匯入其他業務模組。
+不匯入其他業務模組。
 """
 import os
 import re
@@ -8,13 +8,7 @@ import subprocess
 import tempfile
 import unicodedata
 import uuid
-from urllib.parse import urlsplit
 
-import magnet
-
-# -f / --format（行首或空白在前；值只認雙引號，與 split_args 一致）
-_FMT_RE = re.compile(
-    r"""(?:(?<=\A)|(?<=\s))(?:-f|--format)(?:\s+|=)(?:"[^"]*"|\S+)""")
 _OUT_TOKENS = ("-P", "--paths", "-o", "--output")
 MAX_SELECT_SPAN = 100000
 
@@ -64,33 +58,78 @@ def remove(args, opt):
     return subprocess.list2cmdline(out)
 
 
+def _quote_fmt(code):
+    return '"%s"' % code if re.search(r"[\s&<>|^]", code) else code
+
+
+def _join_tokens(toks):
+    return subprocess.list2cmdline(toks) if toks else ""
+
+
 def get_format(args):
-    m = _FMT_RE.search(args or "")
-    if not m:
-        return ""
-    v = re.sub(r"^(?:-f|--format)(?:\s+|=)", "", m.group(0))
-    return v.strip('"').strip()
+    toks = tokens(args)
+    for i, t in enumerate(toks):
+        if t in ("-f", "--format"):
+            return toks[i + 1].strip() if i + 1 < len(toks) else ""
+        if t.startswith("-f="):
+            return t[3:].strip()
+        if t.startswith("--format="):
+            return t[9:].strip()
+    return ""
 
 
 def set_format(args, code):
     """code 為空 → 移除 -f；否則取代既有 -f（沒有就附加在最前）。"""
-    args = args or ""
-    rep = ""
-    if code:
-        c = '"%s"' % code if re.search(r"[\s&<>|^]", code) else code
-        rep = "-f " + c
-    if _FMT_RE.search(args):
-        return move_format_first(_FMT_RE.sub(rep, args, count=1))
-    return norm(args) if not rep else norm(rep + " " + args)
+    toks = tokens(args)
+    rest, i, found = [], 0, False
+    n = len(toks)
+    while i < n:
+        t = toks[i]
+        if not found and t in ("-f", "--format"):
+            found = True
+            i += 2
+            continue
+        if not found and (t.startswith("-f=") or t.startswith("--format=")):
+            found = True
+            i += 1
+            continue
+        rest.append(t)
+        i += 1
+    tail = _join_tokens(rest)
+    if not code:
+        return tail
+    head = "-f " + _quote_fmt(code)
+    return (head + " " + tail).strip()
 
 
 def move_format_first(args):
     """-f 永遠在最前。"""
-    args = args or ""
-    m = _FMT_RE.search(args)
-    if not m:
-        return norm(args)
-    return norm(m.group(0) + " " + args[:m.start()] + args[m.end():])
+    toks = tokens(args)
+    fmt_part, rest, i, found = None, [], 0, False
+    n = len(toks)
+    while i < n:
+        t = toks[i]
+        if not found and t in ("-f", "--format"):
+            found = True
+            if i + 1 < n:
+                fmt_part = t + " " + _quote_fmt(toks[i + 1])
+                i += 2
+            else:
+                rest.append(t)
+                i += 1
+            continue
+        if not found and (t.startswith("-f=") or t.startswith("--format=")):
+            found = True
+            eq = t.index("=")
+            fmt_part = t[:eq + 1] + _quote_fmt(t[eq + 1:])
+            i += 1
+            continue
+        rest.append(t)
+        i += 1
+    if not fmt_part:
+        return _join_tokens(rest)
+    tail = _join_tokens(rest)
+    return (fmt_part + " " + tail).strip()
 
 
 def get_select_file(args):
@@ -242,39 +281,6 @@ def split_args(s):
     if buf or has_token:
         args.append("".join(buf))
     return args
-
-
-def sanitize_url(u):
-    """連結裡的雙引號一律轉 %22（防命令列引號配對被破壞）。"""
-    return (u or "").replace('"', "%22")
-
-
-def _is_http_url(u):
-    try:
-        p = urlsplit(u)
-    except ValueError:
-        return False
-    return p.scheme in ("http", "https") and bool(p.netloc)
-
-
-def parse_urls(text):
-    """連結清單：一行一個（或以空白分隔）、# 開頭為註解、只留 http(s) 與 magnet、
-    去重（不分大小寫）、雙引號消毒。magnet 與 http 走同一套去重規則。"""
-    out = []
-    seen = set()
-    if text and text[0] == "\ufeff":
-        text = text[1:]
-    for raw in (text or "").split():
-        u = sanitize_url(raw)
-        if not u or u.startswith("#"):
-            continue
-        if not (magnet.is_magnet(u) or _is_http_url(u)):
-            continue
-        key = u.lower()
-        if key not in seen:
-            seen.add(key)
-            out.append(u)
-    return out
 
 
 def write_batch_file(urls, path=None, dir=None):
