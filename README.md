@@ -2,7 +2,7 @@
 
 個人 Windows 環境配置腳本與可攜式小工具集（PowerShell + `.NET Framework` `csc.exe` + Python / Tkinter）。
 
-> **注意**：本 repo 內的安裝與系統腳本（`install-exe.ps1`、`launcher.cs`、`ffmpeg.cs`、`shell-env.ps1`、`windows-optimize*.ps1`）皆配合個人路徑與使用習慣撰寫。若要單獨使用裡面的小工具，建議參考下表直接編譯或複製對應資料夾。
+> **注意**：本 repo 內的安裝與系統腳本（`install-tools.ps1`、`launcher.cs`、`ffmpeg.cs`、`shell-env.ps1`、`windows-optimize*.ps1`）皆配合個人路徑與使用習慣撰寫。若要單獨使用裡面的小工具，建議參考下表直接編譯或複製對應資料夾。
 
 ---
 
@@ -24,8 +24,8 @@
 * **`svg2ico.cs`**：將 `.svg` 批次轉為多尺寸 Windows `.ico`（16～256 px）。
 * **`launcher.cs`**：無黑窗開機啟動器，自動偵測 Scoop 路徑並掛載 `rclone`。
 * **`ffmpeg.cs`**：借用 Scoop 底下 `kdenlive` 內附 `ffmpeg.exe` 的 shim。
-* **`install-exe.ps1`**：個人用一鍵編譯、產生圖示、部署並註冊開機排程 `Rclone-Startup` 的腳本。
-* **`shell-env.ps1` / `windows-optimize*.ps1`**：終端環境與系統設定腳本。
+* **`install-tools.ps1`**：個人用一鍵編譯、產生圖示、部署各工具（含 `rc` 與外部 `codex-proxy`）並註冊開機排程 `Rclone-Startup` 的腳本。
+* **`shell-env.ps1` / `windows-optimize*.ps1`**：終端環境（含 `rc` 路徑與 venv 自動啟動等）與系統設定腳本。
 
 ---
 
@@ -41,3 +41,4 @@
    * **viewexif**：`csc-build.cmd viewexif\viewexif.cs`（與 `viewexif\*.py` 放一起）
    * **rclone-operator**：`csc-build.cmd rclone-operator\rclone-operator.cs rclone-operator\rclone-core.cs rclone-operator\rclone-native.cs`
    * **agy-switch**：`csc-build.cmd agy-switch\agy-switch.cs`（與 `agy-switch\*.py` 放一起）
+3. `rc/` 為純 Python CLI + Web 設定介面，不需編譯；複製整個 `rc\` 資料夾後以 `python rc\rc.py` 或搭配 `rc\rc.cmd`／shell 函式呼叫即可。
