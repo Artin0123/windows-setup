@@ -96,7 +96,7 @@ namespace RcloneOperator
 
             string exeDir = "";
             try { exeDir = Path.GetDirectoryName(Application.ExecutablePath); } catch { }
-            _cfg = Config.Load(exeDir);
+            _cfg = Config.Load(exeDir, true);
             _rclone = new RcloneCore(Write);
 
             Panel mainArea = new Panel { Dock = DockStyle.Fill, BackColor = CConsole, Padding = new Padding(12, 10, 12, 10), AllowDrop = true };
@@ -149,6 +149,8 @@ namespace RcloneOperator
 
             _txtDownload.TextChanged += delegate { OnPathChanged(_txtDownload); };
             _txtUpload.TextChanged += delegate { OnPathChanged(_txtUpload); };
+            _txtDownload.Leave += delegate { SavePaths(); };
+            _txtUpload.Leave += delegate { SavePaths(); };
 #endif
             _lblStatus = new Label
             {
@@ -161,17 +163,28 @@ namespace RcloneOperator
             Controls.Add(mainArea);
             Controls.Add(bottom);
 
-            RefreshStatus(_cfg.AutoDetected ? "已自動偵測掛載並寫入設定檔" : null, false);
+            _lblStatus.ForeColor = CDim;
+            _lblStatus.Text = "正在偵測執行中的 rclone mount…";
             foreach (Control c in new Control[] { this, mainArea, _hint, _console, bottom }) WireDrop(c);
 
             KeyDown += OnKeyDown;
-            FormClosing += delegate { _rclone.KillCurrent(); };
+            FormClosing += delegate
+            {
+#if MODE_TRANSFER
+                SavePaths();
+#endif
+                _rclone.KillCurrent();
+            };
 
             if (initialFiles != null && initialFiles.Length > 0)
             {
                 _hint.Visible = false;
                 _console.Visible = true;
                 Shown += delegate { StartBatch(initialFiles); };
+            }
+            else
+            {
+                Shown += delegate { StartDetectMounts(); };
             }
         }
 
@@ -251,7 +264,10 @@ namespace RcloneOperator
                 }
                 finally { _updatingPath = false; }
             }
+        }
 
+        private void SavePaths()
+        {
             bool changed = false;
             string dl = RcloneCore.CleanPath(_txtDownload.Text);
             char d;
@@ -268,7 +284,7 @@ namespace RcloneOperator
         private void PickDownloadDir()
         {
             string picked = NativeFolder.Pick(Handle, "選取下載位置", RcloneCore.Expand(RcloneCore.CleanPath(_txtDownload.Text)));
-            if (!string.IsNullOrEmpty(picked)) { _txtDownload.Text = picked; RefreshStatus(null, false); }
+            if (!string.IsNullOrEmpty(picked)) { _txtDownload.Text = picked; SavePaths(); RefreshStatus(null, false); }
         }
 
         private void PickUploadDir()
@@ -297,6 +313,7 @@ namespace RcloneOperator
                 return;
             }
             _txtUpload.Text = Path.GetFullPath(picked);
+            SavePaths();
             RefreshStatus(null, false);
         }
 
@@ -336,7 +353,7 @@ namespace RcloneOperator
                 {
                     _confirmRes = (e.KeyCode == Keys.Enter);
                     ManualResetEvent ev = _confirmEv; _confirmEv = null;
-                    if (ev != null) ev.Set();
+                    if (ev != null) { try { ev.Set(); } catch (ObjectDisposedException) { } }
                     if (_confirmRes == false) Write("已取消。", OutKind.Warn);
                     e.Handled = true;
                 }
@@ -382,6 +399,34 @@ namespace RcloneOperator
         }
 
         // ------------------------------------------------------------ 執行流程
+        private void StartDetectMounts()
+        {
+            Thread t = new Thread(delegate()
+            {
+                bool exists = File.Exists(_cfg.FilePath);
+                bool updated;
+                bool has = _cfg.RefreshMounts(out updated);
+                if (has)
+                {
+                    if (updated || !exists) { _cfg.AutoDetected = updated; _cfg.Save(); }
+                }
+                else if (!exists)
+                {
+                    _cfg.Save();
+                }
+                Ui(delegate
+                {
+#if MODE_TRANSFER
+                    if (updated && !string.IsNullOrEmpty(_cfg.UploadDir) && _txtUpload.Text != _cfg.UploadDir)
+                        _txtUpload.Text = _cfg.UploadDir;
+#endif
+                    RefreshStatus(_cfg.AutoDetected ? "已自動偵測掛載並寫入設定檔" : null, false);
+                });
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
         private void StartBatch(string[] files)
         {
             if (_working) return;

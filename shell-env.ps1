@@ -1,4 +1,4 @@
-# shell-env.ps1 - 寫入 Bash (~/.bashrc) 與 PowerShell ($PROFILE) 的環境設定（含 venv 自動啟動）
+﻿# shell-env.ps1 - 寫入 Bash (~/.bashrc) 與 PowerShell ($PROFILE) 的環境設定（含 venv 自動啟動）
 # 執行：
 #   irm https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/main/shell-env.ps1 | iex
 # 以標記區塊管理，可重複執行（已存在就原地更新，不會重複寫入）。
@@ -393,11 +393,12 @@ function global:Auto-Activate-Venv {
     $binDir = "Scripts"
     $exeName = "python.exe"
     $sep = [IO.Path]::PathSeparator
+    $dirSep = [IO.Path]::DirectorySeparatorChar
 
     # 快速路徑僅限 cwd 在 venv 目錄內（若放寬到專案根，巢狀 venv 會判錯）
     if (_Venv-Is-Live -venvPath $env:VIRTUAL_ENV -binDir $binDir) {
         if ($PWD.Path -eq $env:VIRTUAL_ENV -or
-            $PWD.Path.StartsWith("$env:VIRTUAL_ENV$sep", [StringComparison]::OrdinalIgnoreCase)) { return }
+            $PWD.Path.StartsWith("$env:VIRTUAL_ENV$dirSep", [StringComparison]::OrdinalIgnoreCase)) { return }
     }
 
     while (![string]::IsNullOrEmpty($current)) {

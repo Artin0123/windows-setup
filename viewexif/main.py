@@ -43,6 +43,7 @@ def main(argv=None):
 
     cfg_path = os.path.join(config.APP_DIR, "config.json")
     cfg = config.load(cfg_path)
+    saved_cfg = dict(cfg)
 
     root = tk.Tk()
     root.withdraw()  # 先隱藏建窗並套用深色標題列，避免 Win10 初次顯示為淺色
@@ -68,7 +69,8 @@ def main(argv=None):
         cfg["wrap"] = v.wrap
         if root.state() == "normal":
             cfg["geometry"] = root.geometry()
-        config.save(cfg_path, cfg)
+        if cfg != saved_cfg or not os.path.exists(cfg_path):
+            config.save(cfg_path, cfg)
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)

@@ -67,6 +67,7 @@ class Viewer(tk.Frame):
         self.content_w = 0
         self._row_ranges = []
         self._last_vw = 0
+        self._sync_after = None
         self.scale = ctypes.windll.user32.GetDpiForSystem() / 96.0
 
         f_main = tkfont.Font(root=master, family=FONT_FAMILY, size=FONT_SIZE)
@@ -303,6 +304,15 @@ class Viewer(tk.Frame):
         kt.configure(state="disabled")
         kt.yview_moveto(y0)
 
+    def _schedule_sync_keys(self):
+        if self._sync_after is not None:
+            self.after_cancel(self._sync_after)
+        self._sync_after = self.after(50, self._run_sync_keys)
+
+    def _run_sync_keys(self):
+        self._sync_after = None
+        self._sync_keys()
+
     def _layout_val(self):
         vw = self.val_viewport.winfo_width()
         if vw <= 1:
@@ -313,7 +323,7 @@ class Viewer(tk.Frame):
             self.hs.grid_remove()
             if self.wrap and vw != self._last_vw:
                 self._last_vw = vw
-                self._sync_keys()
+                self._schedule_sync_keys()
         else:
             self.val_text.place(x=0, y=0, width=self.content_w, relwidth=0.0, relheight=1.0)
             self.hs.grid(row=1, column=1, sticky="ew")
@@ -369,4 +379,7 @@ class Viewer(tk.Frame):
         self._last_vw = 0
         self._layout_val()
         if not self.wrap:
+            if self._sync_after is not None:
+                self.after_cancel(self._sync_after)
+                self._sync_after = None
             self._sync_keys()

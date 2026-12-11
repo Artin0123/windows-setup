@@ -338,6 +338,11 @@ internal sealed class SvgRenderer
             float y = ParseFloatAttr(el, "y", 0f);
             float w = ParseFloatAttr(el, "width", 0f);
             float h = ParseFloatAttr(el, "height", 0f);
+            if (w <= 0f || h <= 0f)
+            {
+                path.Dispose();
+                return null;
+            }
             float rx = ParseFloatAttr(el, "rx", -1f);
             float ry = ParseFloatAttr(el, "ry", -1f);
             if (rx < 0 && ry >= 0) rx = ry;
