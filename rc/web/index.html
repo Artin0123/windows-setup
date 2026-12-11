@@ -5,6 +5,7 @@
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>rc 自動提交設定</title>
+        <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
         <link rel="stylesheet" href="/style.css" />
     </head>
 
@@ -57,13 +58,13 @@
                     <small>可用變數：<code>{branch}</code>、<code>{recent}</code>、<code>{stat}</code>、<code>{diff}</code></small>
                 </div>
 
-                <div id="statusBox" class="status hidden" role="status"></div>
-
                 <div class="actions">
                     <button type="button" id="testBtn" class="btn-secondary">測試連線</button>
                     <button type="submit" id="saveBtn" class="btn-primary">儲存設定</button>
                     <button type="button" id="shutdownBtn" class="btn-danger">關閉設定頁</button>
                 </div>
+
+                <div id="statusBox" class="status hidden" role="status"></div>
             </form>
         </main>
 
