@@ -159,7 +159,9 @@ function Invoke-InstallExe {
             if (Test-Path $rcWebSrc) {
                 $rcWebDest = Join-Path $rcDest 'web'
                 New-Item -ItemType Directory -Path $rcWebDest -Force | Out-Null
-                Copy-Item (Join-Path $rcWebSrc '*') $rcWebDest -Force
+                Get-ChildItem $rcWebSrc -File | Where-Object { $_.Extension -ne '.ico' } | ForEach-Object {
+                    Copy-Item $_.FullName (Join-Path $rcWebDest $_.Name) -Force
+                }
             }
             Write-Host "  [OK] $rcDest" -ForegroundColor Green
 
