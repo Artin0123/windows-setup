@@ -6,7 +6,7 @@
 #
 # 流程：
 #   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd 編譯成 exe
-#   2. 搬到 %USERPROFILE%\uwu\portable-exe（launcher 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、rc 含執行期檔案，並將 portable-exe\rc 加入使用者 PATH）與 <scoop>\shims（ffmpeg，動態偵測 Scoop 路徑）
+#   2. 搬到 %USERPROFILE%\uwu\portable-exe（launcher 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、agy-switch、rc 含執行期檔案，並將 portable-exe\rc 加入使用者 PATH）與 <scoop>\shims（ffmpeg，動態偵測 Scoop 路徑）
 #   3. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-exe\codex-proxy
 #
 # 選用環境變數：
@@ -115,6 +115,7 @@ function Invoke-InstallExe {
             @{ Cs = @('rclone-operator\rclone-operator.cs', 'rclone-operator\rclone-core.cs', 'rclone-operator\rclone-native.cs'); Target = ''; Exes = @('rclone-transfer.exe', 'rclone-delete.exe'); Dest = (Join-Path $portableDir 'rclone-operator'); CopyPy = $false },
             @{ Cs = @('media-downloader\media-downloader.cs'); Target = '';       Exes = @('media-downloader.exe');                   Dest = (Join-Path $portableDir 'media-downloader'); CopyPy = $true },
             @{ Cs = @('viewexif\viewexif.cs');                 Target = '';       Exes = @('viewexif.exe');                           Dest = (Join-Path $portableDir 'viewexif');         CopyPy = $true },
+            @{ Cs = @('agy-switch\agy-switch.cs');             Target = '';       Exes = @('agy-switch.exe');                         Dest = (Join-Path $portableDir 'agy-switch');       CopyPy = $true },
             @{ Cs = @('launcher.cs');                          Target = 'winexe'; Exes = @('launcher.exe');                           Dest = $portableDir;                              CopyPy = $false },
             @{ Cs = @('ffmpeg.cs');                            Target = 'exe';    Exes = @('ffmpeg.exe');                             Dest = $shimsDir;                                 CopyPy = $false }
         )

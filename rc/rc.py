@@ -51,9 +51,9 @@ DIFF_EXCLUDES = [
 
 DEFAULT_PROMPT = """Write a Git commit message for the changes below.
 
-- Subject line: <= 50 chars. Match the style and language of [Recent Commits] if present; otherwise use Conventional Commits (feat:, fix:, refactor:, docs:, chore:).
+- Subject line: <= 50 chars. Match the language and prefix style of [Recent Commits] if present; otherwise use Conventional Commits (feat:, fix:, refactor:, docs:, chore:).
 - Focus on what changed and why, not file-by-file lists.
-- Keep length proportional: single line only for small changes; for large multi-part changes, add a blank line and up to 3 short bullets.
+- Use a single line for small changes; add 2-3 short bullets after a blank line when there are multiple distinct changes.
 - Output only the commit message (no markdown fences or explanations). Never copy [Recent Commits].
 
 [Branch]

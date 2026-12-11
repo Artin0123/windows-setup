@@ -1,5 +1,6 @@
 """viewexif 雙欄中繼資料檢視器（左右雙 tk.Text 同步 + place 水平平移 + 極簡無箭頭捲軸）。"""
 import ctypes
+import os
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
@@ -19,6 +20,14 @@ WRAP_ON_FG = "#82D2FF"
 WRAP_OFF_FG = "#C8C8C8"
 SCROLL_BG = "#333333"
 SCROLL_ACTIVE = "#3F3F3F"
+
+
+def apply_window_icon(root, ico_path):
+    if ico_path and os.path.isfile(ico_path):
+        try:
+            root.iconbitmap(default=ico_path)
+        except Exception:
+            pass
 
 
 def apply_dark_titlebar(root):

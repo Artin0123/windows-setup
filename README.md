@@ -16,6 +16,7 @@
 | `viewexif/`         | 雙欄圖片中繼資料檢視器    | `python`、`exiftool`                        | 支援拖放圖片或命令列帶入路徑                          |
 | `rclone-operator/`  | Rclone 傳輸與刪除操作介面 | `rclone`                                    | 編譯後產出 `rclone-transfer.exe`、`rclone-delete.exe` |
 | `rc/`               | AI 自動生成 Git Commit CLI | `python`、`git`                             | 指令：`rc`（提交）、`rc u`（復原）、`rc web`（設定頁）、`rc -h` |
+| `agy-switch/`       | Antigravity (`agy`) 帳號切換器 GUI | `python`                                    | 免 venv、支援瀏覽器 OAuth（PKCE）、檔案匯入與 5h／7d 雙池額度查詢 |
 
 ### 建置與系統腳本
 
@@ -39,3 +40,4 @@
    * **media-downloader**：`csc-build.cmd media-downloader\media-downloader.cs`（與 `media-downloader\*.py` 放一起）
    * **viewexif**：`csc-build.cmd viewexif\viewexif.cs`（與 `viewexif\*.py` 放一起）
    * **rclone-operator**：`csc-build.cmd rclone-operator\rclone-operator.cs rclone-operator\rclone-core.cs rclone-operator\rclone-native.cs`
+   * **agy-switch**：`csc-build.cmd agy-switch\agy-switch.cs`（與 `agy-switch\*.py` 放一起）
