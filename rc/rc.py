@@ -53,7 +53,7 @@ DEFAULT_PROMPT = """Write a Git commit message for the changes below.
 
 - Subject line: <= 50 chars. Match the language and prefix style of [Recent Commits] if present; otherwise use Conventional Commits (feat:, fix:, refactor:, docs:, chore:).
 - Focus on what changed and why, not file-by-file lists.
-- Use a single line for small changes; add 2-3 short bullets after a blank line when there are multiple distinct changes.
+- Body: when changes span multiple modules or distinct tasks (see [Changed Files]), add a blank line followed by 2-3 concise bullet points; omit the body only for small single-purpose changes.
 - Output only the commit message (no markdown fences or explanations). Never copy [Recent Commits].
 
 [Branch]
