@@ -11,15 +11,27 @@ import parsing
 import viewer
 
 
+def _set_app_id():
+    try:
+        fn = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        fn.argtypes = [ctypes.c_wchar_p]
+        fn.restype = ctypes.c_long
+        fn("Artin0123.windows-setup.viewexif")
+    except Exception:
+        pass
+
+
 def _show_error(msg):
     root = tk.Tk()
     root.withdraw()
+    viewer.apply_window_icon(root, os.path.join(config.APP_DIR, "viewexif.ico"))
     messagebox.showinfo("viewexif", msg, parent=root)
     root.destroy()
 
 
 def main(argv=None):
     ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    _set_app_id()
     args = sys.argv[1:] if argv is None else list(argv)
 
     if not args:
@@ -74,6 +86,7 @@ def main(argv=None):
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
+    viewer.apply_window_icon(root, os.path.join(config.APP_DIR, "viewexif.ico"))
     viewer.apply_dark_titlebar(root)
     root.deiconify()
     v.val_text.focus_set()

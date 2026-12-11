@@ -185,5 +185,36 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(vt.get("sel.first", "sel.last"), "sample_long_path_without_spaces.jpg")
 
 
+class IconAndAppIdTests(unittest.TestCase):
+    def test_apply_window_icon_checks_file_exists(self):
+        fake_root = mock.Mock()
+        viewer.apply_window_icon(fake_root, os.path.join(_VIEWEXIF_DIR, "__nonexistent__.ico"))
+        fake_root.iconbitmap.assert_not_called()
+
+        with tempfile.NamedTemporaryFile(suffix=".ico", delete=False) as f:
+            ico_path = f.name
+        try:
+            viewer.apply_window_icon(fake_root, ico_path)
+            fake_root.iconbitmap.assert_called_once_with(default=ico_path)
+        finally:
+            os.remove(ico_path)
+
+    def test_set_app_id_sets_unique_aumid(self):
+        import ctypes
+        import sys
+
+        sys.path.insert(0, _VIEWEXIF_DIR)
+        try:
+            viewexif_main = _load("main")
+        finally:
+            sys.path.pop(0)
+
+        viewexif_main._set_app_id()
+        p = ctypes.c_wchar_p()
+        hr = ctypes.windll.shell32.GetCurrentProcessExplicitAppUserModelID(ctypes.byref(p))
+        self.assertEqual(hr, 0)
+        self.assertEqual(p.value, "Artin0123.windows-setup.viewexif")
+
+
 if __name__ == "__main__":
     unittest.main()

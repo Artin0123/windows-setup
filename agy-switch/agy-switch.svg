@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 圓角底框與青藍細框（對齊 codex-proxy.svg） -->
+  <rect x="15" y="15" width="226" height="226" rx="51" fill="url(#bg)"
+        stroke="#38bdf8" stroke-opacity="0.55" stroke-width="11"/>
+
+  <!-- 雙向切換箭頭（上向右、下向左） -->
+  <g fill="none" stroke="#38bdf8" stroke-width="18" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="72" y1="98" x2="180" y2="98"/>
+    <polyline points="150,68 182,98 150,128"/>
+    <line x1="184" y1="158" x2="76" y2="158"/>
+    <polyline points="106,128 74,158 106,188"/>
+  </g>
+
+  <!-- 兩端帳號節點 -->
+  <circle cx="72" cy="98" r="14" fill="#7dd3fc"/>
+  <circle cx="184" cy="158" r="14" fill="#7dd3fc"/>
+</svg>
