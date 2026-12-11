@@ -611,21 +611,31 @@ def cmd_web() -> int:
 # ---------------------------------------------------------------------------
 # 主程式入口
 # ---------------------------------------------------------------------------
+def print_usage():
+    print("Usage:")
+    print("  rc       Generate commit message and commit changes")
+    print("  rc u     Undo last commit (keep changes staged)")
+    print("  rc web   Open local web settings page")
+    print("  rc -h    Show this help message")
+
+
 def main() -> int:
     args = sys.argv[1:]
     if not args:
         return cmd_commit()
 
     sub = args[0].lower()
-    if sub == "u":
-        return cmd_undo()
-    if sub == "web":
-        return cmd_web()
+    if len(args) == 1:
+        if sub == "u":
+            return cmd_undo()
+        if sub == "web":
+            return cmd_web()
+        if sub in ("-h", "--help", "help"):
+            print_usage()
+            return 0
 
-    print("Usage:")
-    print("  rc       Generate commit message and commit changes")
-    print("  rc u     Undo last commit (keep changes staged)")
-    print("  rc web   Open local web settings page")
+    print(f"Unknown argument: {' '.join(args)}\n", file=sys.stderr)
+    print_usage()
     return 1
 
 
