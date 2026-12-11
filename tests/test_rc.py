@@ -95,6 +95,14 @@ class TestRcUnit(unittest.TestCase):
                 self.assertEqual(loaded["model"], "m1")
                 self.assertEqual(loaded["api_key"], "k1")
 
+    def test_cli_help_and_unknown_args(self):
+        with mock.patch.object(sys, "argv", ["rc", "-h"]):
+            self.assertEqual(rc.main(), 0)
+        with mock.patch.object(sys, "argv", ["rc", "foo"]):
+            self.assertEqual(rc.main(), 1)
+        with mock.patch.object(sys, "argv", ["rc", "u", "extra"]):
+            self.assertEqual(rc.main(), 1)
+
 
 class _MockUpstreamHandler(BaseHTTPRequestHandler):
     last_payload = None
@@ -202,10 +210,13 @@ class TestRcIntegration(unittest.TestCase):
                 t.start()
                 try:
                     base = f"http://127.0.0.1:{port}"
-                    # GET /api/config
+                    # GET /api/config & /favicon.svg
                     with urllib.request.urlopen(f"{base}/api/config") as r:
                         data = json.loads(r.read().decode("utf-8"))
                         self.assertIn("config", data)
+                    with urllib.request.urlopen(f"{base}/favicon.svg") as r:
+                        self.assertIn("image/svg+xml", r.headers.get("Content-Type", ""))
+                        self.assertIn(b"<svg", r.read())
 
                     # POST /api/config with cross-origin is rejected with 403
                     req_bad = urllib.request.Request(
