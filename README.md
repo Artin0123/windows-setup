@@ -15,6 +15,7 @@
 | `media-downloader/` | 影音／磁力連結下載器 GUI  | `python`、`yt-dlp`、`aria2c`、選用 `ffmpeg` | 只有使用合併／轉檔參數時才需要 `ffmpeg`               |
 | `viewexif/`         | 雙欄圖片中繼資料檢視器    | `python`、`exiftool`                        | 支援拖放圖片或命令列帶入路徑                          |
 | `rclone-operator/`  | Rclone 傳輸與刪除操作介面 | `rclone`                                    | 編譯後產出 `rclone-transfer.exe`、`rclone-delete.exe` |
+| `rc/`               | AI 自動生成 Git Commit CLI | `python`、`git`                             | 含本機網頁設定介面（`rc web`）與一鍵復原（`rc u`）    |
 
 ### 建置與系統腳本
 

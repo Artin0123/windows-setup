@@ -30,10 +30,24 @@ function getFormPayload() {
     };
 }
 
+async function parseJsonResponse(res) {
+    const text = await res.text();
+    let data = null;
+    try {
+        data = text ? JSON.parse(text) : {};
+    } catch {
+        throw new Error(`HTTP ${res.status}`);
+    }
+    if (!res.ok) {
+        throw new Error(data.message || `HTTP ${res.status}`);
+    }
+    return data;
+}
+
 async function loadInitialConfig() {
     try {
         const res = await fetch("/api/config");
-        const data = await res.json();
+        const data = await parseJsonResponse(res);
         const cfg = data.config || {};
         endpointInput.value = cfg.endpoint || "";
         apiKeyInput.value = cfg.api_key || "";
@@ -72,7 +86,7 @@ form.addEventListener("submit", async (e) => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(getFormPayload()),
         });
-        const data = await res.json();
+        const data = await parseJsonResponse(res);
         showStatus(data.message || "設定已儲存", Boolean(data.ok));
     } catch (err) {
         showStatus(`儲存失敗：${err.message}`, false);
@@ -90,7 +104,7 @@ testBtn.addEventListener("click", async () => {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(getFormPayload()),
         });
-        const data = await res.json();
+        const data = await parseJsonResponse(res);
         showStatus(data.message || "測試完成", Boolean(data.ok));
     } catch (err) {
         showStatus(`測試連線時發生錯誤：${err.message}`, false);

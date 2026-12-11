@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from __future__ import annotations
+
 import json
 import re
 import subprocess
@@ -6,6 +8,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,28 +23,38 @@ if hasattr(sys.stderr, "reconfigure"):
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
 WEB_DIR = BASE_DIR / "web"
+CONFIG_LOCK = threading.Lock()
+MAX_JSON_BODY_BYTES = 1_048_576
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml; charset=utf-8",
+}
 
 MAX_PROMPT_CHARS = 4096
 MAX_RECENT_COMMITS = 5
 MAX_RECENT_CHARS = 300
 MAX_STAT_CHARS = 600
-MAX_OUTPUT_TOKENS = 160
+MAX_OUTPUT_TOKENS = 1024
 DIFF_EXCLUDES = [
-    ":(exclude)*lock*",
     ":(exclude)*.lock",
+    ":(exclude)*-lock.*",
     ":(exclude)*.min.*",
     ":(exclude)package-lock.json",
     ":(exclude)yarn.lock",
     ":(exclude)pnpm-lock.yaml",
     ":(exclude)uv.lock",
+    ":(exclude)Cargo.lock",
+    ":(exclude)poetry.lock",
 ]
 
-DEFAULT_PROMPT = """Write a concise Git commit message for the changes below.
-Rules:
-1. Use Conventional Commits format on line 1 (e.g. feat:, fix:, refactor:, docs:, chore:), max 50 chars.
-2. Match length to change size: for small or single-purpose changes (like renaming a variable or minor tweaks), output ONLY line 1 with no body. For large multi-part changes, add a blank line and at most 3 short bullet points.
-3. Match the language and style of recent commits if provided, but never copy them.
-4. Output ONLY the plain commit message. No markdown code fences, no preamble, no explanation.
+DEFAULT_PROMPT = """Write a Git commit message for the changes below.
+
+- Subject line: <= 50 chars. Match the style and language of [Recent Commits] if present; otherwise use Conventional Commits (feat:, fix:, refactor:, docs:, chore:).
+- Focus on what changed and why, not file-by-file lists.
+- Keep length proportional: single line only for small changes; for large multi-part changes, add a blank line and up to 3 short bullets.
+- Output only the commit message (no markdown fences or explanations). Never copy [Recent Commits].
 
 [Branch]
 {branch}
@@ -80,13 +93,14 @@ def load_config() -> dict:
 
 
 def save_config(data: dict) -> dict:
-    config = load_config()
-    for key in ("endpoint", "api_key", "model", "prompt_template"):
-        if key in data and isinstance(data[key], str):
-            config[key] = data[key]
-    with CONFIG_PATH.open("w", encoding="utf-8") as f:
-        json.dump(config, f, ensure_ascii=False, indent=2)
-    return config
+    with CONFIG_LOCK:
+        config = load_config()
+        for key in ("endpoint", "api_key", "model", "prompt_template"):
+            if key in data and isinstance(data[key], str):
+                config[key] = data[key]
+        with CONFIG_PATH.open("w", encoding="utf-8") as f:
+            json.dump(config, f, ensure_ascii=False, indent=2)
+        return config
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +109,7 @@ def save_config(data: dict) -> dict:
 class Spinner:
     def __init__(self, message: str = "Generating commit message..."):
         self.message = message
+        self._enabled = sys.stdout.isatty()
         self._stop_event = threading.Event()
         self._thread = threading.Thread(target=self._spin, daemon=True)
 
@@ -110,12 +125,14 @@ class Spinner:
         sys.stdout.flush()
 
     def __enter__(self):
-        self._thread.start()
+        if self._enabled:
+            self._thread.start()
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        self._stop_event.set()
-        self._thread.join()
+        if self._enabled:
+            self._stop_event.set()
+            self._thread.join()
 
 
 # ---------------------------------------------------------------------------
@@ -160,13 +177,32 @@ def compress_file_diff(raw_diff: str, filepath: str) -> str:
     return "\n".join(lines)
 
 
+def parse_per_file_diffs(full_diff: str) -> list[tuple[str, str]]:
+    if not full_diff.strip():
+        return []
+    blocks = re.split(r"(?m)^(?=diff --git )", full_diff)
+    result: list[tuple[str, str]] = []
+    for block in blocks:
+        block = block.strip()
+        if not block:
+            continue
+        first_line = block.splitlines()[0]
+        m = re.match(r'^diff --git (?:"a/(.+?)"|a/(.+?)) (?:"b/(.+?)"|b/(.+))$', first_line)
+        filepath = (m.group(3) or m.group(4)) if m else "unknown"
+        result.append((filepath, compress_file_diff(block, filepath)))
+    return result
+
+
 def allocate_diff_budget(file_diffs: list[tuple[str, str]], budget: int) -> str:
     if not file_diffs:
         return "(all changes are in excluded or binary files; refer to Changed Files)"
+    if budget <= 0:
+        return "(see Changed Files)"
 
     sep = "\n\n"
     usable_budget = max(0, budget - len(sep) * max(0, len(file_diffs) - 1))
     allocated: dict[int, str] = {}
+    omitted = 0
 
     order = sorted(range(len(file_diffs)), key=lambda i: len(file_diffs[i][1]))
     remaining_budget = usable_budget
@@ -178,13 +214,18 @@ def allocate_diff_budget(file_diffs: list[tuple[str, str]], budget: int) -> str:
         if len(content) <= fair_share:
             allocated[idx] = content
             remaining_budget -= len(content)
-        else:
-            snippet = truncate_text(content, fair_share) if fair_share >= 32 else f"=== {filepath} === (truncated)"
+        elif fair_share >= 32:
+            snippet = truncate_text(content, fair_share)
             allocated[idx] = snippet
             remaining_budget = max(0, remaining_budget - len(snippet))
+        else:
+            omitted += 1
         remaining_count -= 1
 
-    return sep.join(allocated[i] for i in range(len(file_diffs)))
+    parts = [allocated[i] for i in range(len(file_diffs)) if i in allocated]
+    if omitted > 0:
+        parts.append(f"... and {omitted} more file(s) (see Changed Files)")
+    return truncate_text(sep.join(parts), budget)
 
 
 def collect_staged_context(prompt_template: str) -> str | None:
@@ -220,17 +261,10 @@ def collect_staged_context(prompt_template: str) -> str | None:
         stat=stat_text,
         diff="",
     )
-    diff_budget = max(200, MAX_PROMPT_CHARS - len(base_prompt))
+    diff_budget = max(0, MAX_PROMPT_CHARS - len(base_prompt))
 
-    names_res = run_git(["-c", "core.quotepath=false", "diff", "--cached", "--name-only", "--", ".", *DIFF_EXCLUDES])
-    changed_files = [f.strip() for f in names_res.stdout.splitlines() if f.strip()]
-
-    file_diffs: list[tuple[str, str]] = []
-    for filepath in changed_files:
-        d_res = run_git(["diff", "--cached", "-U1", "--", filepath])
-        raw_d = d_res.stdout.strip()
-        if raw_d:
-            file_diffs.append((filepath, compress_file_diff(raw_d, filepath)))
+    diff_res = run_git(["-c", "core.quotepath=false", "diff", "--cached", "-U1", "--", ":/", *DIFF_EXCLUDES])
+    file_diffs = parse_per_file_diffs(diff_res.stdout)
 
     diff_text = allocate_diff_budget(file_diffs, diff_budget)
     final_prompt = render_prompt(
@@ -248,6 +282,8 @@ def collect_staged_context(prompt_template: str) -> str | None:
 # ---------------------------------------------------------------------------
 def build_api_url(endpoint: str) -> str:
     base = endpoint.strip().rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
     return f"{base}/chat/completions"
 
 
@@ -273,11 +309,30 @@ def render_prompt(
 
 def clean_commit_message(text: str) -> str:
     cleaned = text.strip()
-    if cleaned.startswith("```") and cleaned.endswith("```"):
-        cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*\n?", "", cleaned)
-        cleaned = re.sub(r"\n?```\s*$", "", cleaned)
-        cleaned = cleaned.strip()
+    m = re.search(r"```[a-zA-Z0-9_-]*\s*\n([\s\S]+?)\n?```", cleaned)
+    if m:
+        return m.group(1).strip()
     return cleaned
+
+
+def _post_chat_completions(
+    endpoint: str,
+    api_key: str,
+    payload: dict,
+    timeout: int,
+) -> tuple[int, str]:
+    url = build_api_url(endpoint)
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "rc-auto-commit/1.0",
+    }
+    if api_key.strip():
+        headers["Authorization"] = f"Bearer {api_key.strip()}"
+
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.status, resp.read().decode("utf-8", errors="replace")
 
 
 def call_chat_completions(
@@ -292,32 +347,22 @@ def call_chat_completions(
     if not model.strip():
         raise ValueError("Model name is not configured. Run `rc web` to set it up.")
 
-    url = build_api_url(endpoint)
     payload = {
         "model": model.strip(),
-        "messages": [
-            {"role": "user", "content": prompt},
-        ],
+        "messages": [{"role": "user", "content": prompt}],
         "max_tokens": MAX_OUTPUT_TOKENS,
     }
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-
-    headers = {
-        "Content-Type": "application/json",
-        "User-Agent": "rc-auto-commit/1.0",
-    }
-    if api_key.strip():
-        headers["Authorization"] = f"Bearer {api_key.strip()}"
-
-    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+        _, raw = _post_chat_completions(endpoint, api_key, payload, timeout)
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {e.code} error: {err_body[:400]}") from e
+    except TimeoutError as e:
+        raise RuntimeError(f"Request timed out ({timeout}s)") from e
     except urllib.error.URLError as e:
+        if isinstance(e.reason, TimeoutError):
+            raise RuntimeError(f"Request timed out ({timeout}s)") from e
         raise RuntimeError(f"Connection failed: {e.reason}") from e
 
     try:
@@ -343,32 +388,20 @@ def test_chat_completions(
     if not model.strip():
         return False, "尚未設定 Model 名稱"
 
-    url = build_api_url(endpoint)
     payload = {
         "model": model.strip(),
         "messages": [{"role": "user", "content": "only reply 1."}],
         "max_tokens": 8,
         "stream": False,
     }
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-
-    headers = {
-        "Content-Type": "application/json",
-        "User-Agent": "rc-auto-commit/1.0",
-    }
-    if api_key.strip():
-        headers["Authorization"] = f"Bearer {api_key.strip()}"
-
-    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
     start = time.perf_counter()
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            ms = int((time.perf_counter() - start) * 1000)
-            if 200 <= resp.status < 300:
-                return True, f"連線成功（{ms}ms）"
-            raw_err = resp.read().decode("utf-8", errors="replace").strip()
-            return False, raw_err or str(resp.status)
+        status, raw = _post_chat_completions(endpoint, api_key, payload, timeout)
+        ms = int((time.perf_counter() - start) * 1000)
+        if 200 <= status < 300:
+            return True, f"連線成功（{ms}ms）"
+        return False, raw.strip() or str(status)
     except urllib.error.HTTPError as e:
         raw_err = e.read().decode("utf-8", errors="replace").strip()
         return False, raw_err or str(e.code)
@@ -474,14 +507,7 @@ class WebConfigHandler(BaseHTTPRequestHandler):
             self.send_error(404, "File Not Found")
             return
 
-        if filename.endswith(".html"):
-            content_type = "text/html; charset=utf-8"
-        elif filename.endswith(".css"):
-            content_type = "text/css; charset=utf-8"
-        elif filename.endswith(".js"):
-            content_type = "application/javascript; charset=utf-8"
-        else:
-            content_type = "application/octet-stream"
+        content_type = CONTENT_TYPES.get(file_path.suffix.lower(), "application/octet-stream")
 
         data = file_path.read_bytes()
         self.send_response(200)
@@ -490,8 +516,21 @@ class WebConfigHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _is_local_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        parsed = urllib.parse.urlparse(origin)
+        return parsed.hostname in ("127.0.0.1", "localhost")
+
     def _read_json_body(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0"))
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except ValueError as e:
+            raise ValueError("無效的 Content-Length") from e
+        if length < 0 or length > MAX_JSON_BODY_BYTES:
+            raise ValueError("請求內容大小超出限制")
         raw = self.rfile.read(length).decode("utf-8", errors="replace")
         return json.loads(raw) if raw.strip() else {}
 
@@ -499,7 +538,7 @@ class WebConfigHandler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path in ("/", "/index.html"):
             self._send_static("index.html")
-        elif path in ("/style.css", "/app.js"):
+        elif path in ("/style.css", "/app.js", "/favicon.svg"):
             self._send_static(path.lstrip("/"))
         elif path == "/api/config":
             self._send_json(
@@ -514,11 +553,15 @@ class WebConfigHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Not Found")
 
     def do_POST(self):
+        if not self._is_local_origin():
+            self._send_json(403, {"ok": False, "message": "拒絕跨來源請求"})
+            return
+
         path = self.path.split("?", 1)[0]
         try:
             body = self._read_json_body()
-        except json.JSONDecodeError:
-            self._send_json(400, {"ok": False, "message": "請求格式不是有效的 JSON"})
+        except (ValueError, json.JSONDecodeError) as e:
+            self._send_json(400, {"ok": False, "message": str(e) or "請求格式不是有效的 JSON"})
             return
 
         if path == "/api/config":
