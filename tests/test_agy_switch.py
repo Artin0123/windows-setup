@@ -211,6 +211,32 @@ class TestAgySwitch(unittest.TestCase):
             self.assertEqual(acc_paid["q5h_gemini"], 90)
             self.assertEqual(acc_paid["q7d_gemini"], 25)
 
+        # 4. Free account fallback: 403 -> 401 -> refresh_access_token -> 200
+        acc_fb_retry = {"email": "r@example.com", "access_token": "at", "refresh_token": "rt", "expiry": future}
+        with mock.patch.object(cloud, "_post_quota", side_effect=[(False, 403, None), (False, 401, None), (True, 200, fb_payload)]), \
+             mock.patch.object(cloud, "refresh_access_token", return_value=True) as m_ref:
+            ok, err = cloud.refresh_account_quota(acc_fb_retry)
+            self.assertTrue(ok)
+            self.assertEqual(err, "")
+            self.assertEqual(acc_fb_retry["q7d_gemini"], 75)
+            m_ref.assert_called_once()
+
+        # 5. Free account fallback error is not masked as HTTP 403
+        with mock.patch.object(cloud, "_post_quota", side_effect=[(False, 403, None), (False, 503, None)]):
+            ok, err = cloud.refresh_account_quota(acc_free)
+            self.assertFalse(ok)
+            self.assertEqual(err, "HTTP 503")
+
+        with mock.patch.object(cloud, "_post_quota", side_effect=[(False, 403, None), (False, 0, None)]):
+            ok, err = cloud.refresh_account_quota(acc_free)
+            self.assertFalse(ok)
+            self.assertEqual(err, "連線失敗")
+
+        with mock.patch.object(cloud, "_post_quota", side_effect=[(False, 403, None), (True, 200, {"models": {}})]):
+            ok, err = cloud.refresh_account_quota(acc_free)
+            self.assertFalse(ok)
+            self.assertEqual(err, "查無額度資料")
+
     def test_apply_app_id(self):
         import ctypes
 

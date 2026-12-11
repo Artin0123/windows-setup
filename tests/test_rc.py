@@ -255,6 +255,34 @@ class TestRcIntegration(unittest.TestCase):
                     web_server.shutdown()
                     web_server.server_close()
 
+    def test_recent_commits_limited_to_three(self):
+        self.assertEqual(rc.MAX_RECENT_COMMITS, 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            self._git(repo, "init")
+            self._git(repo, "config", "user.email", "test@example.com")
+            self._git(repo, "config", "user.name", "Test User")
+
+            for i in range(1, 6):
+                (repo / "f.txt").write_text(f"v{i}\n", encoding="utf-8")
+                self._git(repo, "add", "f.txt")
+                self._git(repo, "commit", "-m", f"commit-{i}")
+
+            (repo / "f.txt").write_text("v6\n", encoding="utf-8")
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(repo)
+                prompt = rc.collect_staged_context(rc.DEFAULT_PROMPT)
+                self.assertIsNotNone(prompt)
+                self.assertIn("- commit-5", prompt)
+                self.assertIn("- commit-4", prompt)
+                self.assertIn("- commit-3", prompt)
+                self.assertNotIn("- commit-2", prompt)
+                self.assertNotIn("- commit-1", prompt)
+            finally:
+                os.chdir(prev_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()

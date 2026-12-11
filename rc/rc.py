@@ -33,7 +33,7 @@ CONTENT_TYPES = {
 }
 
 MAX_PROMPT_CHARS = 4096
-MAX_RECENT_COMMITS = 5
+MAX_RECENT_COMMITS = 3
 MAX_RECENT_CHARS = 300
 MAX_STAT_CHARS = 600
 MAX_OUTPUT_TOKENS = 1024
@@ -53,7 +53,7 @@ DEFAULT_PROMPT = """Write a Git commit message for the changes below.
 
 - Subject line: <= 50 chars. Match the language and prefix style of [Recent Commits] if present; otherwise use Conventional Commits (feat:, fix:, refactor:, docs:, chore:).
 - Focus on what changed and why, not file-by-file lists.
-- Body: when changes span multiple modules or distinct tasks (see [Changed Files]), add a blank line followed by 2-3 concise bullet points; omit the body only for small single-purpose changes.
+- Body: when changes span multiple modules or distinct tasks (see [Changed Files]), add a blank line followed by 3-5 concise bullet points; omit the body only for small single-purpose changes.
 - Output only the commit message (no markdown fences or explanations). Never copy [Recent Commits].
 
 [Branch]
@@ -187,7 +187,9 @@ def parse_per_file_diffs(full_diff: str) -> list[tuple[str, str]]:
         if not block:
             continue
         first_line = block.splitlines()[0]
-        m = re.match(r'^diff --git (?:"a/(.+?)"|a/(.+?)) (?:"b/(.+?)"|b/(.+))$', first_line)
+        m = re.match(
+            r'^diff --git (?:"a/(.+?)"|a/(.+?)) (?:"b/(.+?)"|b/(.+))$', first_line
+        )
         filepath = (m.group(3) or m.group(4)) if m else "unknown"
         result.append((filepath, compress_file_diff(block, filepath)))
     return result
@@ -240,15 +242,23 @@ def collect_staged_context(prompt_template: str) -> str | None:
 
         add_res = run_git(["add", "-A"])
         if add_res.returncode != 0:
-            print(f"Error: git add -A failed: {add_res.stderr.strip()}", file=sys.stderr)
+            print(
+                f"Error: git add -A failed: {add_res.stderr.strip()}", file=sys.stderr
+            )
             return None
 
     branch_res = run_git(["branch", "--show-current"])
     branch_text = branch_res.stdout.strip() or "(detached)"
 
     recent_res = run_git(["log", f"-n{MAX_RECENT_COMMITS}", "--pretty=%s"])
-    recent_lines = [line.strip() for line in recent_res.stdout.splitlines() if line.strip()]
-    recent_text = truncate_text("\n".join(f"- {m}" for m in recent_lines), MAX_RECENT_CHARS) if recent_lines else "(none)"
+    recent_lines = [
+        line.strip() for line in recent_res.stdout.splitlines() if line.strip()
+    ]
+    recent_text = (
+        truncate_text("\n".join(f"- {m}" for m in recent_lines), MAX_RECENT_CHARS)
+        if recent_lines
+        else "(none)"
+    )
 
     stat_res = run_git(["diff", "--cached", "--stat"])
     stat_raw = stat_res.stdout.strip() or "(none)"
@@ -263,7 +273,18 @@ def collect_staged_context(prompt_template: str) -> str | None:
     )
     diff_budget = max(0, MAX_PROMPT_CHARS - len(base_prompt))
 
-    diff_res = run_git(["-c", "core.quotepath=false", "diff", "--cached", "-U1", "--", ":/", *DIFF_EXCLUDES])
+    diff_res = run_git(
+        [
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--cached",
+            "-U1",
+            "--",
+            ":/",
+            *DIFF_EXCLUDES,
+        ]
+    )
     file_diffs = parse_per_file_diffs(diff_res.stdout)
 
     diff_text = allocate_diff_budget(file_diffs, diff_budget)
@@ -500,14 +521,13 @@ class WebConfigHandler(BaseHTTPRequestHandler):
 
     def _send_static(self, filename: str):
         file_path = (WEB_DIR / filename).resolve()
-        if (
-            not file_path.is_relative_to(WEB_DIR.resolve())
-            or not file_path.is_file()
-        ):
+        if not file_path.is_relative_to(WEB_DIR.resolve()) or not file_path.is_file():
             self.send_error(404, "File Not Found")
             return
 
-        content_type = CONTENT_TYPES.get(file_path.suffix.lower(), "application/octet-stream")
+        content_type = CONTENT_TYPES.get(
+            file_path.suffix.lower(), "application/octet-stream"
+        )
 
         data = file_path.read_bytes()
         self.send_response(200)
@@ -561,7 +581,9 @@ class WebConfigHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_json_body()
         except (ValueError, json.JSONDecodeError) as e:
-            self._send_json(400, {"ok": False, "message": str(e) or "請求格式不是有效的 JSON"})
+            self._send_json(
+                400, {"ok": False, "message": str(e) or "請求格式不是有效的 JSON"}
+            )
             return
 
         if path == "/api/config":

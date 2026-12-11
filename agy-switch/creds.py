@@ -12,7 +12,8 @@ from pathlib import Path
 import threading
 
 HOME_DIR = Path.home()
-VAULT_PATH = HOME_DIR / ".agy-switch" / "accounts.json"
+APP_DIR = Path(__file__).resolve().parent
+VAULT_PATH = APP_DIR / "accounts.json"
 VAULT_LOCK = threading.Lock()
 
 CRED_TARGET = "gemini:antigravity"
