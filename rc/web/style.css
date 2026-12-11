@@ -1,0 +1,297 @@
+:root {
+    color-scheme: dark;
+    --bg: #0d1117;
+    --card: #161b22;
+    --surface: #0d1117;
+    --surface-hover: #1f2630;
+    --text: #e6edf3;
+    --muted: #9aa4b2;
+    --border: #2c3440;
+    --border-focus: #58a6ff;
+    --primary: #2f81f7;
+    --primary-hover: #388bfd;
+    --secondary: #21262d;
+    --secondary-hover: #30363d;
+    --danger: #f85149;
+    --danger-border: rgba(248, 81, 73, 0.35);
+    --danger-hover: rgba(248, 81, 73, 0.12);
+    --ok-bg: rgba(46, 160, 67, 0.14);
+    --ok-border: rgba(63, 185, 80, 0.35);
+    --ok-text: #56d364;
+    --err-bg: rgba(248, 81, 73, 0.14);
+    --err-border: rgba(248, 81, 73, 0.35);
+    --err-text: #ff7b72;
+    --scroll-thumb: #36404e;
+    --scroll-thumb-hover: #4b586b;
+    --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif;
+    --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, "Microsoft YaHei", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+* {
+    box-sizing: border-box;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+    background-color: var(--scroll-thumb);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scroll-thumb-hover);
+}
+
+body {
+    margin: 0;
+    padding: 40px 20px;
+    font-family: var(--font-sans);
+    font-size: 15px;
+    background-color: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+}
+
+.card {
+    max-width: 720px;
+    margin: 0 auto;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 32px 34px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.42);
+}
+
+.header {
+    margin-bottom: 28px;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--border);
+}
+
+.header h1 {
+    margin: 0 0 8px;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+
+.subtitle {
+    margin: 0;
+    font-size: 14px;
+    color: var(--muted);
+    word-break: break-all;
+}
+
+.field {
+    margin-bottom: 22px;
+}
+
+.field label {
+    display: block;
+    font-size: 15px;
+    font-weight: 600;
+    margin-bottom: 8px;
+    color: var(--text);
+}
+
+.label-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 8px;
+}
+
+.label-row label {
+    margin-bottom: 0;
+}
+
+.field small {
+    display: block;
+    margin-top: 8px;
+    font-size: 14px;
+    color: var(--muted);
+}
+
+code {
+    background: rgba(110, 118, 129, 0.2);
+    color: #c9d1d9;
+    padding: 2px 6px;
+    border-radius: 6px;
+    font-family: var(--font-mono);
+    font-size: 14px;
+}
+
+input[type="text"],
+input[type="password"],
+textarea {
+    width: 100%;
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 14px;
+    font-family: var(--font-mono);
+    color: var(--text);
+    background: var(--surface);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+input[type="text"],
+input[type="password"] {
+    height: 44px;
+}
+
+input::placeholder,
+textarea::placeholder {
+    color: #6e7681;
+}
+
+textarea {
+    height: 240px;
+    resize: none;
+    overflow-y: auto;
+    line-height: 1.65;
+    padding: 12px 14px;
+}
+
+input:focus,
+textarea:focus {
+    outline: none;
+    border-color: var(--border-focus);
+    box-shadow: 0 0 0 3px rgba(88, 166, 255, 0.16);
+}
+
+.password-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.password-wrap input {
+    padding-right: 46px;
+}
+
+.btn-eye {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    color: var(--muted);
+    border-radius: 8px;
+}
+
+.btn-eye:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+}
+
+button {
+    cursor: pointer;
+    border: none;
+    border-radius: 10px;
+    padding: 10px 18px;
+    font-size: 15px;
+    font-weight: 500;
+    font-family: var(--font-sans);
+    transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, color 0.15s ease;
+}
+
+button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.btn-primary {
+    background: var(--primary);
+    color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) {
+    background: var(--primary-hover);
+}
+
+.btn-secondary {
+    background: var(--secondary);
+    color: var(--text);
+    border: 1px solid var(--border);
+}
+
+.btn-secondary:hover:not(:disabled) {
+    background: var(--secondary-hover);
+}
+
+.btn-danger {
+    background: transparent;
+    color: var(--danger);
+    border: 1px solid var(--danger-border);
+    margin-left: auto;
+}
+
+.btn-danger:hover:not(:disabled) {
+    background: var(--danger-hover);
+}
+
+.btn-link {
+    background: none;
+    color: var(--border-focus);
+    padding: 2px 4px;
+    font-size: 14px;
+    border-radius: 6px;
+}
+
+.btn-link:hover {
+    text-decoration: underline;
+}
+
+.status {
+    padding: 12px 16px;
+    border-radius: 10px;
+    font-size: 14px;
+    margin-bottom: 22px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    border: 1px solid transparent;
+}
+
+.status.ok {
+    background: var(--ok-bg);
+    border-color: var(--ok-border);
+    color: var(--ok-text);
+}
+
+.status.error {
+    background: var(--err-bg);
+    border-color: var(--err-border);
+    color: var(--err-text);
+}
+
+.hidden {
+    display: none;
+}
+
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    margin-top: 26px;
+}
