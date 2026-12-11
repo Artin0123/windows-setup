@@ -6,7 +6,7 @@
 #
 # 流程：
 #   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd 編譯成 exe
-#   2. 搬到 %USERPROFILE%\uwu\portable-exe（launcher 並註冊開機排程，及 rclone-operator、media-downloader、viewexif 含執行期檔案）與 <scoop>\shims（ffmpeg，動態偵測 Scoop 路徑）
+#   2. 搬到 %USERPROFILE%\uwu\portable-exe（launcher 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、rc 含執行期檔案，並將 portable-exe\rc 加入使用者 PATH）與 <scoop>\shims（ffmpeg，動態偵測 Scoop 路徑）
 #   3. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-exe\codex-proxy
 #
 # 選用環境變數：
@@ -143,6 +143,45 @@ function Invoke-InstallExe {
                     Copy-Item $ico.FullName (Join-Path $t.Dest $ico.Name) -Force
                 }
                 Write-Host "  [OK] $($t.Dest)（已同步 $($pyFiles.Count) 個 .py、$($icoFiles.Count) 個 .ico 檔）" -ForegroundColor Green
+            }
+        }
+
+        # 部署 rc（純 Python + Web 設定介面，不需編譯）並加入使用者 PATH
+        $rcSrc  = Join-Path $repoDir 'rc'
+        $rcDest = Join-Path $portableDir 'rc'
+        if (Test-Path $rcSrc) {
+            Write-Host '-> rc（同步腳本與網頁介面並加入 PATH）' -ForegroundColor Yellow
+            New-Item -ItemType Directory -Path $rcDest -Force | Out-Null
+            Get-ChildItem $rcSrc -File | ForEach-Object {
+                Copy-Item $_.FullName (Join-Path $rcDest $_.Name) -Force
+            }
+            $rcWebSrc = Join-Path $rcSrc 'web'
+            if (Test-Path $rcWebSrc) {
+                $rcWebDest = Join-Path $rcDest 'web'
+                New-Item -ItemType Directory -Path $rcWebDest -Force | Out-Null
+                Copy-Item (Join-Path $rcWebSrc '*') $rcWebDest -Force
+            }
+            Write-Host "  [OK] $rcDest" -ForegroundColor Green
+
+            $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+            $pathEntries = if ($userPath) { @($userPath -split ';' | Where-Object { $_ }) } else { @() }
+            $rcNorm = $rcDest.TrimEnd('\')
+            $hasRcPath = $false
+            foreach ($entry in $pathEntries) {
+                if ($entry.Trim().Trim('"').TrimEnd('\').Equals($rcNorm, [StringComparison]::OrdinalIgnoreCase)) {
+                    $hasRcPath = $true
+                    break
+                }
+            }
+            if (-not $hasRcPath) {
+                $newUserPath = if ($pathEntries.Count -gt 0) { ($pathEntries + $rcDest) -join ';' } else { $rcDest }
+                [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
+                Write-Host "  [OK] 已加入使用者 PATH：$rcDest" -ForegroundColor Green
+            } else {
+                Write-Host "  [略過] 使用者 PATH 已包含：$rcDest" -ForegroundColor Yellow
+            }
+            if (($env:PATH -split ';' | ForEach-Object { $_.Trim().Trim('"').TrimEnd('\') }) -notcontains $rcNorm) {
+                $env:PATH = "$env:PATH;$rcDest"
             }
         }
     }

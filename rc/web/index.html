@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>rc 自動提交設定</title>
+        <link rel="stylesheet" href="/style.css" />
+    </head>
+
+    <body>
+        <main class="card">
+            <header class="header">
+                <h1>rc 設定</h1>
+                <p class="subtitle">設定檔位置：<code id="configPath">載入中...</code></p>
+            </header>
+
+            <form id="configForm">
+                <div class="field">
+                    <label for="endpoint">API 端點（Endpoint）</label>
+                    <input id="endpoint" type="text"
+                        placeholder="https://api.openai.com/v1" autocomplete="off"
+                        required />
+                    <small>系統會自動去除尾端斜線並補上 <code>/chat/completions</code></small>
+                </div>
+
+                <div class="field">
+                    <label for="apiKey">API Key</label>
+                    <div class="password-wrap">
+                        <input id="apiKey" type="password" placeholder="sk-..." autocomplete="off" />
+                        <button type="button" id="toggleKeyBtn" class="btn-eye" aria-label="顯示 API Key" title="顯示 API Key">
+                            <svg id="eyeIconShow" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                                <circle cx="12" cy="12" r="3" />
+                            </svg>
+                            <svg id="eyeIconHide" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+                                <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+                                <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+                                <path d="m2 2 20 20" />
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="field">
+                    <label for="model">Model 名稱</label>
+                    <input id="model" type="text" placeholder="gpt-4o-mini" autocomplete="off" required />
+                </div>
+
+                <div class="field">
+                    <div class="label-row">
+                        <label for="promptTemplate">提示詞模版</label>
+                        <button type="button" id="resetPromptBtn" class="btn-link">恢復預設模版</button>
+                    </div>
+                    <textarea id="promptTemplate" rows="10" required></textarea>
+                    <small>可用變數：<code>{branch}</code>、<code>{recent}</code>、<code>{stat}</code>、<code>{diff}</code></small>
+                </div>
+
+                <div id="statusBox" class="status hidden" role="status"></div>
+
+                <div class="actions">
+                    <button type="button" id="testBtn" class="btn-secondary">測試連線</button>
+                    <button type="submit" id="saveBtn" class="btn-primary">儲存設定</button>
+                    <button type="button" id="shutdownBtn" class="btn-danger">關閉設定頁</button>
+                </div>
+            </form>
+        </main>
+
+        <script src="/app.js"></script>
+    </body>
+
+</html>
