@@ -2,4 +2,6 @@
 *.ini
 *.ico
 config.json
+agy-switch/accounts.json
+agy-switch/accounts.json.tmp
 __pycache__/

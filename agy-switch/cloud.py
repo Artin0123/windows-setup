@@ -412,18 +412,23 @@ def refresh_account_quota(acc: dict) -> tuple[bool, str]:
     # 僅在 403（免費帳號無 retrieveUserQuotaSummary 權限）時改走 fetchAvailableModels 保底；
     # 付費帳號若遇 5xx / 網路異常則直接回報失敗，保留畫面上一次的 5h/7d 快照不被覆蓋。
     if code == 403:
-        fb_ok, _, fb_data = _post_quota(FETCH_MODELS_ENDPOINTS, acc.get("access_token") or "")
-        if fb_ok and isinstance(fb_data, dict) and isinstance(fb_data.get("models"), dict):
-            models = fb_data["models"]
-            grouped_prefixes = tuple(k.lower() for k in (fb_data.get("groupedModels") or {}).keys() if "gemini" in k.lower())
-            q7g, r7g = _pick_gemini_7d(models, grouped_prefixes, require_reset=False)
-            if q7g is None:
-                q7g, r7g = _pick_gemini_7d(models, (), require_reset=True)
-            if q7g is not None:
-                acc["q5h_gemini"], acc["q5h_claude"] = None, None
-                acc["q7d_gemini"], acc["q7d_claude"] = q7g, None
-                acc["q5h_gemini_reset"], acc["q5h_claude_reset"] = "", ""
-                acc["q7d_gemini_reset"], acc["q7d_claude_reset"] = r7g, ""
-                return True, ""
+        fb_ok, fb_code, fb_data = _post_quota(FETCH_MODELS_ENDPOINTS, acc.get("access_token") or "")
+        if not fb_ok and fb_code == 401 and not pre_refreshed and refresh_access_token(acc):
+            fb_ok, fb_code, fb_data = _post_quota(FETCH_MODELS_ENDPOINTS, acc.get("access_token") or "")
+        if fb_ok:
+            if isinstance(fb_data, dict) and isinstance(fb_data.get("models"), dict):
+                models = fb_data["models"]
+                grouped_prefixes = tuple(k.lower() for k in (fb_data.get("groupedModels") or {}).keys() if "gemini" in k.lower())
+                q7g, r7g = _pick_gemini_7d(models, grouped_prefixes, require_reset=False)
+                if q7g is None:
+                    q7g, r7g = _pick_gemini_7d(models, (), require_reset=True)
+                if q7g is not None:
+                    acc["q5h_gemini"], acc["q5h_claude"] = None, None
+                    acc["q7d_gemini"], acc["q7d_claude"] = q7g, None
+                    acc["q5h_gemini_reset"], acc["q5h_claude_reset"] = "", ""
+                    acc["q7d_gemini_reset"], acc["q7d_claude_reset"] = r7g, ""
+                    return True, ""
+            return False, "查無額度資料"
+        code = fb_code
 
     return False, (f"HTTP {code}" if code else "連線失敗")
