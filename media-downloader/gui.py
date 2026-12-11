@@ -290,7 +290,7 @@ class App:
         self.ent_args = theme.dark_entry(argsrow, textvariable=self.var_args)
         self.ent_args.grid(row=0, column=1, sticky="nsew")
 
-        # ----- 路徑列（未設定 = 空 = 系統 Downloads；文字變化即自動儲存）
+        # ----- 路徑列（未設定 = 空 = 系統 Downloads；失焦／按 Enter／動作／關窗時儲存）
         ttk.Label(root, text="位置").grid(
             row=3, column=0, sticky="w", padx=(EDGE, GAP), pady=(0, GAP)
         )
