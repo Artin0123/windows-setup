@@ -187,23 +187,44 @@ class TestAgySwitch(unittest.TestCase):
             self.assertEqual((acc_paid["q5h_gemini"], acc_paid["q5h_claude"]), (90, 100))
             self.assertEqual((acc_paid["q7d_gemini"], acc_paid["q7d_claude"]), (25, 80))
 
-        # 2. Free account: 403 -> fallback to fetchAvailableModels (groupedModels 7d only)
+        # 2. Free account: retrieveUserQuotaSummary 200 (gemini-weekly only)
         acc_free = {"email": "f@example.com", "access_token": "at", "refresh_token": "rt", "expiry": future}
-        fb_payload = {
-            "groupedModels": {"gemini-4-hydrogen": {}},
-            "models": {
-                "gemini-4-hydrogen-high": {"quotaInfo": {"remainingFraction": 0.75, "resetTime": "2026-12-18T00:00:00Z"}},
-                "gemini-3-flash": {"quotaInfo": {"remainingFraction": 1.0, "resetTime": "2026-12-11T20:00:00Z"}},
-            },
+        free_summary = {
+            "groups": [
+                {
+                    "displayName": "Gemini Models",
+                    "buckets": [
+                        {"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.70, "resetTime": "2026-12-18T00:00:00Z"},
+                    ],
+                }
+            ]
         }
-        with mock.patch.object(cloud, "_post_quota", side_effect=[(False, 403, None), (True, 200, fb_payload)]):
+        with mock.patch.object(cloud, "_post_quota", return_value=(True, 200, free_summary)):
             ok, err = cloud.refresh_account_quota(acc_free)
             self.assertTrue(ok)
             self.assertIsNone(acc_free["q5h_gemini"])
-            self.assertEqual(acc_free["q7d_gemini"], 75)
+            self.assertIsNone(acc_free["q5h_claude"])
+            self.assertEqual(acc_free["q7d_gemini"], 70)
             self.assertIsNone(acc_free["q7d_claude"])
 
-        # 3. Paid account hitting 503 preserves previous cached quota
+        # 3. Proto3 zero omission: missing remainingFraction with resetTime -> 0%
+        acc_zero = {"email": "z@example.com", "access_token": "at", "refresh_token": "rt", "expiry": future}
+        zero_summary = {
+            "groups": [
+                {
+                    "displayName": "Gemini Models",
+                    "buckets": [
+                        {"bucketId": "gemini-weekly", "window": "weekly", "resetTime": "2026-12-18T00:00:00Z"},
+                    ],
+                }
+            ]
+        }
+        with mock.patch.object(cloud, "_post_quota", return_value=(True, 200, zero_summary)):
+            ok, err = cloud.refresh_account_quota(acc_zero)
+            self.assertTrue(ok)
+            self.assertEqual(acc_zero["q7d_gemini"], 0)
+
+        # 4. Paid account hitting 503 or 403 preserves previous cached quota
         with mock.patch.object(cloud, "_post_quota", return_value=(False, 503, None)):
             ok, err = cloud.refresh_account_quota(acc_paid)
             self.assertFalse(ok)
@@ -211,31 +232,38 @@ class TestAgySwitch(unittest.TestCase):
             self.assertEqual(acc_paid["q5h_gemini"], 90)
             self.assertEqual(acc_paid["q7d_gemini"], 25)
 
-        # 4. Free account fallback: 403 -> 401 -> refresh_access_token -> 200
-        acc_fb_retry = {"email": "r@example.com", "access_token": "at", "refresh_token": "rt", "expiry": future}
-        with mock.patch.object(cloud, "_post_quota", side_effect=[(False, 403, None), (False, 401, None), (True, 200, fb_payload)]), \
+        with mock.patch.object(cloud, "_post_quota", return_value=(False, 403, None)):
+            ok, err = cloud.refresh_account_quota(acc_paid)
+            self.assertFalse(ok)
+            self.assertEqual(err, "HTTP 403")
+            self.assertEqual(acc_paid["q5h_gemini"], 90)
+
+        # 5. 401 -> refresh_access_token -> 200 retry
+        acc_retry = {"email": "r@example.com", "access_token": "at", "refresh_token": "rt", "expiry": future}
+        with mock.patch.object(cloud, "_post_quota", side_effect=[(False, 401, None), (True, 200, free_summary)]), \
              mock.patch.object(cloud, "refresh_access_token", return_value=True) as m_ref:
-            ok, err = cloud.refresh_account_quota(acc_fb_retry)
+            ok, err = cloud.refresh_account_quota(acc_retry)
             self.assertTrue(ok)
             self.assertEqual(err, "")
-            self.assertEqual(acc_fb_retry["q7d_gemini"], 75)
+            self.assertEqual(acc_retry["q7d_gemini"], 70)
             m_ref.assert_called_once()
 
-        # 5. Free account fallback error is not masked as HTTP 403
-        with mock.patch.object(cloud, "_post_quota", side_effect=[(False, 403, None), (False, 503, None)]):
-            ok, err = cloud.refresh_account_quota(acc_free)
-            self.assertFalse(ok)
-            self.assertEqual(err, "HTTP 503")
-
-        with mock.patch.object(cloud, "_post_quota", side_effect=[(False, 403, None), (False, 0, None)]):
+        # 6. Network failure
+        with mock.patch.object(cloud, "_post_quota", return_value=(False, 0, None)):
             ok, err = cloud.refresh_account_quota(acc_free)
             self.assertFalse(ok)
             self.assertEqual(err, "連線失敗")
 
-        with mock.patch.object(cloud, "_post_quota", side_effect=[(False, 403, None), (True, 200, {"models": {}})]):
-            ok, err = cloud.refresh_account_quota(acc_free)
-            self.assertFalse(ok)
-            self.assertEqual(err, "查無額度資料")
+    def test_hub_user_agent_parsing_and_fallback(self):
+        self.assertEqual(
+            cloud._parse_latest_hub_version('[{"version":"2.40.0","execution_id":"123"}]'),
+            "2.40.0",
+        )
+        self.assertIsNone(cloud._parse_latest_hub_version("not json"))
+        with mock.patch.object(cloud, "_HUB_UA_CACHE", None), \
+             mock.patch.object(cloud.urllib.request, "urlopen", side_effect=OSError("offline")):
+            ua = cloud.get_hub_user_agent()
+            self.assertIn(f"antigravity/hub/{cloud._DEFAULT_HUB_VERSION}", ua)
 
     def test_apply_app_id(self):
         import ctypes

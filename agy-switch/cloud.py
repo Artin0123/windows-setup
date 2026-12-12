@@ -13,6 +13,7 @@ import re
 import secrets
 import shutil
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,15 +39,63 @@ OAUTH_SCOPE = " ".join([
     "https://www.googleapis.com/auth/aicode",
 ])
 
-HUB_USER_AGENT = "antigravity/hub/2.33.0 (aidev_client; os_type=windows; arch=amd64; cl=1021296516)"
+CLOUDCODE_PROJECT = "aicode-consumers"
+HUB_RELEASES_URL = "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/releases"
+_DEFAULT_HUB_VERSION = "2.40.0"
+_DEFAULT_HUB_CL = "1026637980"
+_HUB_RELEASE_TTL_SEC = 6 * 3600
+_HUB_UA_LOCK = threading.Lock()
+_HUB_UA_CACHE: tuple[float, str] | None = None
+_HUB_VER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+
 QUOTA_SUMMARY_ENDPOINTS = (
     "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
     "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary",
 )
-FETCH_MODELS_ENDPOINTS = (
-    "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
-    "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:fetchAvailableModels",
-)
+
+
+def _format_hub_user_agent(version: str) -> str:
+    os_type = "windows" if os.name == "nt" else "linux"
+    return f"antigravity/hub/{version} (aidev_client; os_type={os_type}; arch=amd64; cl={_DEFAULT_HUB_CL})"
+
+
+def _parse_latest_hub_version(raw: str) -> str | None:
+    try:
+        items = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        ver = str(item.get("version") or "").strip()
+        if _HUB_VER_RE.match(ver):
+            return ver
+    return None
+
+
+def get_hub_user_agent() -> str:
+    global _HUB_UA_CACHE
+    now = time.monotonic()
+    with _HUB_UA_LOCK:
+        if _HUB_UA_CACHE and (now - _HUB_UA_CACHE[0]) < _HUB_RELEASE_TTL_SEC:
+            return _HUB_UA_CACHE[1]
+        cached_ua = _HUB_UA_CACHE[1] if _HUB_UA_CACHE else None
+
+    ver = None
+    try:
+        req = urllib.request.Request(HUB_RELEASES_URL, method="GET")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            ver = _parse_latest_hub_version(resp.read().decode("utf-8", errors="ignore"))
+    except Exception:
+        ver = None
+
+    ua = _format_hub_user_agent(ver) if ver else (cached_ua or _format_hub_user_agent(_DEFAULT_HUB_VERSION))
+    if ver or cached_ua:
+        with _HUB_UA_LOCK:
+            _HUB_UA_CACHE = (now, ua)
+    return ua
 
 
 def _pad2(n: int) -> str:
@@ -312,19 +361,21 @@ def refresh_access_token(acc: dict) -> bool:
 
 def _post_quota(endpoints: tuple[str, ...], access_token: str) -> tuple[bool, int, dict | None]:
     last_code = 0
+    body = json.dumps({"project": CLOUDCODE_PROJECT}).encode("utf-8")
+    ua = get_hub_user_agent()
     for url in endpoints:
         req = urllib.request.Request(
             url,
-            data=b"{}",
+            data=body,
             headers={
                 "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json",
-                "User-Agent": HUB_USER_AGENT,
+                "User-Agent": ua,
             },
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=12) as resp:
+            with urllib.request.urlopen(req, timeout=10) as resp:
                 return True, resp.status, json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             last_code = e.code
@@ -333,29 +384,6 @@ def _post_quota(endpoints: tuple[str, ...], access_token: str) -> tuple[bool, in
         except Exception:
             continue
     return False, last_code, None
-
-
-def _pick_gemini_7d(models: dict, prefixes: tuple[str, ...], require_reset: bool) -> tuple[int | None, str]:
-    q7g: int | None = None
-    r7g = ""
-    for mid, m in models.items():
-        low = mid.lower()
-        if "gemini" not in low:
-            continue
-        if prefixes and not low.startswith(prefixes):
-            continue
-        qi = m.get("quotaInfo") if isinstance(m, dict) else None
-        if not isinstance(qi, dict):
-            continue
-        if require_reset and not qi.get("resetTime"):
-            continue
-        frac = qi.get("remainingFraction")
-        if not isinstance(frac, (int, float)):
-            continue
-        pct = max(0, min(100, round(float(frac) * 100)))
-        if q7g is None or pct < q7g:
-            q7g, r7g = pct, str(qi.get("resetTime") or "")
-    return q7g, r7g
 
 
 def refresh_account_quota(acc: dict) -> tuple[bool, str]:
@@ -383,9 +411,14 @@ def refresh_account_quota(acc: dict) -> tuple[bool, str]:
                 bid = str(b.get("bucketId") or "").lower()
                 win = str(b.get("window") or "").lower()
                 bname = str(b.get("displayName") or "").lower()
+                reset_time = str(b.get("resetTime") or "").strip()
                 frac = b.get("remainingFraction")
-                pct = max(0, min(100, round(float(frac) * 100))) if isinstance(frac, (int, float)) else 0
-                reset_time = str(b.get("resetTime") or "")
+                if isinstance(frac, (int, float)):
+                    pct = max(0, min(100, round(float(frac) * 100)))
+                elif reset_time or (bid and win):
+                    pct = 0
+                else:
+                    continue
 
                 is_claude = any(k in gname for k in ("claude", "gpt")) or bid.startswith("3p") or "claude" in bid
                 is_gemini = (not is_claude) and ("gemini" in gname or bid.startswith("gemini"))
@@ -408,27 +441,5 @@ def refresh_account_quota(acc: dict) -> tuple[bool, str]:
         acc["q5h_gemini_reset"], acc["q5h_claude_reset"] = r5g, r5c
         acc["q7d_gemini_reset"], acc["q7d_claude_reset"] = r7g, r7c
         return True, ""
-
-    # 僅在 403（免費帳號無 retrieveUserQuotaSummary 權限）時改走 fetchAvailableModels 保底；
-    # 付費帳號若遇 5xx / 網路異常則直接回報失敗，保留畫面上一次的 5h/7d 快照不被覆蓋。
-    if code == 403:
-        fb_ok, fb_code, fb_data = _post_quota(FETCH_MODELS_ENDPOINTS, acc.get("access_token") or "")
-        if not fb_ok and fb_code == 401 and not pre_refreshed and refresh_access_token(acc):
-            fb_ok, fb_code, fb_data = _post_quota(FETCH_MODELS_ENDPOINTS, acc.get("access_token") or "")
-        if fb_ok:
-            if isinstance(fb_data, dict) and isinstance(fb_data.get("models"), dict):
-                models = fb_data["models"]
-                grouped_prefixes = tuple(k.lower() for k in (fb_data.get("groupedModels") or {}).keys() if "gemini" in k.lower())
-                q7g, r7g = _pick_gemini_7d(models, grouped_prefixes, require_reset=False)
-                if q7g is None:
-                    q7g, r7g = _pick_gemini_7d(models, (), require_reset=True)
-                if q7g is not None:
-                    acc["q5h_gemini"], acc["q5h_claude"] = None, None
-                    acc["q7d_gemini"], acc["q7d_claude"] = q7g, None
-                    acc["q5h_gemini_reset"], acc["q5h_claude_reset"] = "", ""
-                    acc["q7d_gemini_reset"], acc["q7d_claude_reset"] = r7g, ""
-                    return True, ""
-            return False, "查無額度資料"
-        code = fb_code
 
     return False, (f"HTTP {code}" if code else "連線失敗")
