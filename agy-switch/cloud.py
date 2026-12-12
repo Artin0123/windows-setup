@@ -359,6 +359,27 @@ def refresh_access_token(acc: dict) -> bool:
         return False
 
 
+def extract_validation_url(body: str) -> str | None:
+    try:
+        parsed = json.loads(body)
+    except Exception:
+        return None
+    err = parsed.get("error") if isinstance(parsed, dict) else None
+    details = err.get("details") if isinstance(err, dict) else None
+    if not isinstance(details, list):
+        return None
+    for item in details:
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("metadata")
+        if not isinstance(meta, dict):
+            continue
+        url = str(meta.get("validation_url") or "").strip()
+        if url.startswith("https://"):
+            return url
+    return None
+
+
 def _post_quota(endpoints: tuple[str, ...], access_token: str) -> tuple[bool, int, dict | None]:
     last_code = 0
     body = json.dumps({"project": CLOUDCODE_PROJECT}).encode("utf-8")
@@ -379,14 +400,22 @@ def _post_quota(endpoints: tuple[str, ...], access_token: str) -> tuple[bool, in
                 return True, resp.status, json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             last_code = e.code
-            if last_code in (401, 403):
+            if last_code == 401:
                 return False, last_code, None
+            if last_code == 403:
+                try:
+                    err_body = e.read().decode("utf-8", errors="ignore")
+                except Exception:
+                    err_body = ""
+                vurl = extract_validation_url(err_body)
+                return False, last_code, ({"validation_url": vurl} if vurl else None)
         except Exception:
             continue
     return False, last_code, None
 
 
 def refresh_account_quota(acc: dict) -> tuple[bool, str]:
+    acc.pop("_validation_url", None)
     exp_dt = creds.parse_utc(acc.get("expiry") or "")
     pre_refreshed = False
     if not acc.get("access_token") or exp_dt is None or exp_dt <= datetime.now(timezone.utc) + timedelta(minutes=2):
@@ -442,4 +471,7 @@ def refresh_account_quota(acc: dict) -> tuple[bool, str]:
         acc["q7d_gemini_reset"], acc["q7d_claude_reset"] = r7g, r7c
         return True, ""
 
+    if code == 403 and isinstance(data, dict) and data.get("validation_url"):
+        acc["_validation_url"] = data["validation_url"]
+        return False, "需要驗證 (403)"
     return False, (f"HTTP {code}" if code else "連線失敗")
