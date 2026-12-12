@@ -144,8 +144,9 @@ class App:
         self.vscroll.configure(command=self.tree.yview)
         self.tree.tag_configure("odd", background=CARD_ALT)
         self.tree.tag_configure("even", background=CARD)
-        self.tree.bind("<Button-1>", self._block_separator)
-        self.tree.bind("<Motion>", self._block_separator)
+        self.tree.bind("<Button-1>", self._on_tree_click)
+        self.tree.bind("<Motion>", self._on_tree_motion)
+        self.tree.bind("<Leave>", lambda _e: self.tree.configure(cursor=""))
         self.tree.bind("<Double-1>", self._on_double_click)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._reset_delete_confirm())
 
@@ -172,13 +173,6 @@ class App:
             root, textvariable=self.msg_var, bg=BG, fg=FG, font=(FONT_FAMILY, FONT_SIZE), anchor="w"
         )
         self.msg_label.pack(fill="x", padx=pad_x, pady=(0, gap))
-        self._pad_x = pad_x
-        self._gap = gap
-        self._btn_gap = round(GAP_H * scale)
-        self._row_h = round(30 * scale)
-        self.validation_frame = tk.Frame(root, bg=BG)
-        self._validation_items: list[tuple[str, str]] = []
-        self._validation_expanded = False
 
         self.accounts = creds.load_vault()
         self._sync_from_keyring()
@@ -187,7 +181,6 @@ class App:
         root.update_idletasks()
         win_w = max(round(660 * scale), root.winfo_reqwidth())
         win_h = max(round(290 * scale), root.winfo_reqheight())
-        self._base_win_h = win_h
         pos_x = max(0, (root.winfo_screenwidth() - win_w) // 2)
         pos_y = max(0, (root.winfo_screenheight() - win_h) // 2)
         root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
@@ -250,13 +243,34 @@ class App:
         btn.pack(side="left", padx=(0, round(GAP_H * s)))
         return btn
 
-    def _block_separator(self, event) -> str | None:
-        """禁止拖動調整欄位寬度，且游標移到分隔線時不出現雙向箭頭。"""
+    def _validation_url_at(self, event) -> str | None:
+        if self.tree.identify_region(event.x, event.y) != "cell":
+            return None
+        if self.tree.identify_column(event.x) != "#4":
+            return None
+        row_id = self.tree.identify_row(event.y)
+        acc = creds.find_account(self.accounts, row_id) if row_id else None
+        return acc.get("_validation_url") if acc else None
+
+    def _on_tree_click(self, event) -> str | None:
         if self.tree.identify_region(event.x, event.y) == "separator":
+            return "break"
+        vurl = self._validation_url_at(event)
+        if vurl:
+            webbrowser.open(vurl)
             return "break"
         return None
 
+    def _on_tree_motion(self, event) -> str | None:
+        if self.tree.identify_region(event.x, event.y) == "separator":
+            self.tree.configure(cursor="")
+            return "break"
+        self.tree.configure(cursor="hand2" if self._validation_url_at(event) else "")
+        return None
+
     def _on_double_click(self, event) -> None:
+        if self._validation_url_at(event):
+            return
         if self.tree.identify_region(event.x, event.y) == "cell":
             self.on_switch()
 
@@ -316,7 +330,7 @@ class App:
                     acc.get("q7d_claude_reset"),
                     default_cd="\u20077d",
                 ),
-                "使用中" if is_active else "待命",
+                "待驗證 ↗" if acc.get("_validation_url") else ("使用中" if is_active else "待命"),
             )
             rendered_rows.append(values)
             self.tree.insert("", "end", iid=acc["email"], values=values, tags=("even" if idx % 2 == 0 else "odd",))
@@ -354,46 +368,6 @@ class App:
             state="disabled" if (busy and self._oauth_cancel is None) else "normal",
         )
 
-    def _set_validation_rows(self, items: list[tuple[str, str]]) -> None:
-        self._validation_items = list(items)
-        for w in self.validation_frame.winfo_children():
-            w.destroy()
-        if not items:
-            self.validation_frame.pack_forget()
-            if self._validation_expanded:
-                self._validation_expanded = False
-                self.root.update_idletasks()
-                target_h = max(self._base_win_h, self.root.winfo_reqheight())
-                self.root.geometry(f"{self.root.winfo_width()}x{target_h}")
-            return
-        for idx, (email, vurl) in enumerate(items):
-            row = tk.Frame(self.validation_frame, bg=CARD, height=self._row_h)
-            row.pack_propagate(False)
-            row.pack(fill="x", pady=(0, self._btn_gap if idx < len(items) - 1 else 0))
-            tk.Button(
-                row,
-                text=f"點擊開啟 {email} 身分驗證 (403)",
-                command=lambda u=vurl: webbrowser.open(u),
-                bg=CARD,
-                fg=ERROR,
-                activebackground=SELECTED,
-                activeforeground=ERROR,
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                anchor="w",
-                padx=round(10 * self._scale),
-                font=(FONT_FAMILY, FONT_SIZE),
-                cursor="hand2",
-            ).pack(fill="both", expand=True)
-        self.validation_frame.pack(fill="x", padx=self._pad_x, pady=(0, self._gap))
-        self.root.update_idletasks()
-        max_h = max(self._base_win_h, self.root.winfo_screenheight() - 80)
-        target_h = min(self.root.winfo_reqheight(), max_h)
-        if self.root.winfo_height() < target_h:
-            self._validation_expanded = True
-            self.root.geometry(f"{self.root.winfo_width()}x{target_h}")
-
     def _reset_delete_confirm(self) -> None:
         if self._pending_delete is not None:
             self._pending_delete = None
@@ -410,6 +384,10 @@ class App:
             "q5h_gemini_reset", "q5h_claude_reset", "q7d_gemini_reset", "q7d_claude_reset",
         ):
             target[k] = updated.get(k)
+        if updated.get("_validation_url"):
+            target["_validation_url"] = updated["_validation_url"]
+        else:
+            target.pop("_validation_url", None)
 
     def _poll_queue(self) -> None:
         try:
@@ -421,22 +399,21 @@ class App:
                         self._merge_quota_result(updated)
                         self._render_table()
                 elif kind == "quota_done":
-                    gen, ok_count, fail_msgs, validation_items = payload
+                    gen, ok_count, fail_msgs, validation_count = payload
                     if gen == self._quota_gen:
                         creds.save_vault(self.accounts)
-                        self._set_validation_rows(validation_items)
                         if not fail_msgs:
                             self._set_message(f"已刷新全部 {ok_count} 個帳號額度。", "ok")
-                        elif validation_items:
-                            other_fail = len(fail_msgs) - len(validation_items)
+                        elif validation_count:
+                            other_fail = len(fail_msgs) - validation_count
                             if other_fail > 0:
                                 self._set_message(
-                                    f"刷新完成：成功 {ok_count}，{len(validation_items)} 個帳號需要驗證，其他失敗 {other_fail}",
+                                    f"刷新完成：成功 {ok_count}，{validation_count} 個帳號待驗證，其他失敗 {other_fail}",
                                     "error",
                                 )
                             else:
                                 self._set_message(
-                                    f"刷新完成：成功 {ok_count}，{len(validation_items)} 個帳號需要驗證",
+                                    f"刷新完成：成功 {ok_count}，{validation_count} 個帳號待驗證",
                                     "error",
                                 )
                         else:
@@ -587,7 +564,6 @@ class App:
 
         self._quota_gen += 1
         gen = self._quota_gen
-        self._set_validation_rows([])
         # 傳入獨立淺拷貝給背景執行緒，所有對 self.accounts 的寫入與存檔皆收斂回主執行緒
         snapshot = [dict(a) for a in self.accounts]
         self._set_message(f"背景刷新額度中（共 {len(snapshot)} 個帳號）...", "info")
@@ -595,11 +571,11 @@ class App:
         def worker():
             ok_count = 0
             fail_msgs: list[str] = []
-            validation_items: list[tuple[str, str]] = []
+            validation_count = 0
             lock = threading.Lock()
 
             def fetch_one(acc_copy: dict) -> None:
-                nonlocal ok_count
+                nonlocal ok_count, validation_count
                 if gen != self._quota_gen:
                     return
                 ok, err = cloud.refresh_account_quota(acc_copy)
@@ -610,9 +586,8 @@ class App:
                         ok_count += 1
                     else:
                         fail_msgs.append(f"{acc_copy['email']}: {err}")
-                        vurl = acc_copy.get("_validation_url")
-                        if vurl:
-                            validation_items.append((acc_copy["email"], vurl))
+                        if acc_copy.get("_validation_url"):
+                            validation_count += 1
                 self.ui_queue.put(("quota_one", (gen, acc_copy)))
 
             with ThreadPoolExecutor(max_workers=min(2, len(snapshot))) as pool:
@@ -620,7 +595,7 @@ class App:
 
             if gen != self._quota_gen:
                 return
-            self.ui_queue.put(("quota_done", (gen, ok_count, fail_msgs, validation_items)))
+            self.ui_queue.put(("quota_done", (gen, ok_count, fail_msgs, validation_count)))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -639,10 +614,6 @@ class App:
 
         self.accounts = [a for a in self.accounts if a["email"].lower() != email.lower()]
         self._reset_delete_confirm()
-        if self._validation_items:
-            remaining = [(em, u) for em, u in self._validation_items if em.lower() != email.lower()]
-            if len(remaining) != len(self._validation_items):
-                self._set_validation_rows(remaining)
         creds.save_vault(self.accounts)
         self._render_table()
         self._set_message(f"已刪除帳號快照：{email}", "ok")
