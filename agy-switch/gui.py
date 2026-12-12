@@ -12,6 +12,7 @@ import queue
 import threading
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, ttk
+import webbrowser
 
 import cloud
 import creds
@@ -171,6 +172,11 @@ class App:
             root, textvariable=self.msg_var, bg=BG, fg=FG, font=(FONT_FAMILY, FONT_SIZE), anchor="w"
         )
         self.msg_label.pack(fill="x", padx=pad_x, pady=(0, gap))
+        self._pad_x = pad_x
+        self._gap = gap
+        self.validation_frame = tk.Frame(root, bg=BG)
+        self._validation_items: list[tuple[str, str]] = []
+        self._validation_expanded = False
 
         self.accounts = creds.load_vault()
         self._sync_from_keyring()
@@ -179,14 +185,13 @@ class App:
         root.update_idletasks()
         win_w = max(round(660 * scale), root.winfo_reqwidth())
         win_h = max(round(290 * scale), root.winfo_reqheight())
+        self._base_win_h = win_h
         pos_x = max(0, (root.winfo_screenwidth() - win_w) // 2)
         pos_y = max(0, (root.winfo_screenheight() - win_h) // 2)
         root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
         root.minsize(win_w, win_h)
 
         root.after(100, self._poll_queue)
-        if self.accounts:
-            root.after(200, self.on_refresh)
 
     def _setup_styles(self, scale: float) -> None:
         style = ttk.Style()
@@ -347,6 +352,52 @@ class App:
             state="disabled" if (busy and self._oauth_cancel is None) else "normal",
         )
 
+    def _set_validation_rows(self, items: list[tuple[str, str]]) -> None:
+        self._validation_items = list(items)
+        for w in self.validation_frame.winfo_children():
+            w.destroy()
+        if not items:
+            self.validation_frame.pack_forget()
+            if self._validation_expanded:
+                self._validation_expanded = False
+                self.root.update_idletasks()
+                target_h = max(self._base_win_h, self.root.winfo_reqheight())
+                self.root.geometry(f"{self.root.winfo_width()}x{target_h}")
+            return
+        for email, vurl in items:
+            row = tk.Frame(self.validation_frame, bg=CARD, padx=8, pady=4)
+            row.pack(fill="x", pady=(0, 4))
+            tk.Label(
+                row,
+                text=f"{email} 需要 Google 身分驗證 (403)",
+                bg=CARD,
+                fg=ERROR,
+                font=(FONT_FAMILY, FONT_SIZE),
+                anchor="w",
+            ).pack(side="left", fill="x", expand=True)
+            tk.Button(
+                row,
+                text="開啟驗證",
+                command=lambda u=vurl: webbrowser.open(u),
+                bg=CARD_ALT,
+                fg=FG,
+                activebackground=SELECTED,
+                activeforeground=FG,
+                relief="flat",
+                bd=0,
+                padx=10,
+                pady=2,
+                font=(FONT_FAMILY, FONT_SIZE),
+                cursor="hand2",
+            ).pack(side="right")
+        self.validation_frame.pack(fill="x", padx=self._pad_x, pady=(0, self._gap))
+        self.root.update_idletasks()
+        max_h = max(self._base_win_h, self.root.winfo_screenheight() - 80)
+        target_h = min(self.root.winfo_reqheight(), max_h)
+        if self.root.winfo_height() < target_h:
+            self._validation_expanded = True
+            self.root.geometry(f"{self.root.winfo_width()}x{target_h}")
+
     def _reset_delete_confirm(self) -> None:
         if self._pending_delete is not None:
             self._pending_delete = None
@@ -374,9 +425,10 @@ class App:
                         self._merge_quota_result(updated)
                         self._render_table()
                 elif kind == "quota_done":
-                    gen, ok_count, fail_msgs = payload
+                    gen, ok_count, fail_msgs, validation_items = payload
                     if gen == self._quota_gen:
                         creds.save_vault(self.accounts)
+                        self._set_validation_rows(validation_items)
                         if not fail_msgs:
                             self._set_message(f"已刷新全部 {ok_count} 個帳號額度。", "ok")
                         else:
@@ -527,6 +579,7 @@ class App:
 
         self._quota_gen += 1
         gen = self._quota_gen
+        self._set_validation_rows([])
         # 傳入獨立淺拷貝給背景執行緒，所有對 self.accounts 的寫入與存檔皆收斂回主執行緒
         snapshot = [dict(a) for a in self.accounts]
         self._set_message(f"背景刷新額度中（共 {len(snapshot)} 個帳號）...", "info")
@@ -534,6 +587,7 @@ class App:
         def worker():
             ok_count = 0
             fail_msgs: list[str] = []
+            validation_items: list[tuple[str, str]] = []
             lock = threading.Lock()
 
             def fetch_one(acc_copy: dict) -> None:
@@ -548,6 +602,9 @@ class App:
                         ok_count += 1
                     else:
                         fail_msgs.append(f"{acc_copy['email']}: {err}")
+                        vurl = acc_copy.get("_validation_url")
+                        if vurl:
+                            validation_items.append((acc_copy["email"], vurl))
                 self.ui_queue.put(("quota_one", (gen, acc_copy)))
 
             with ThreadPoolExecutor(max_workers=min(2, len(snapshot))) as pool:
@@ -555,7 +612,7 @@ class App:
 
             if gen != self._quota_gen:
                 return
-            self.ui_queue.put(("quota_done", (gen, ok_count, fail_msgs)))
+            self.ui_queue.put(("quota_done", (gen, ok_count, fail_msgs, validation_items)))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -574,6 +631,10 @@ class App:
 
         self.accounts = [a for a in self.accounts if a["email"].lower() != email.lower()]
         self._reset_delete_confirm()
+        if self._validation_items:
+            remaining = [(em, u) for em, u in self._validation_items if em.lower() != email.lower()]
+            if len(remaining) != len(self._validation_items):
+                self._set_validation_rows(remaining)
         creds.save_vault(self.accounts)
         self._render_table()
         self._set_message(f"已刪除帳號快照：{email}", "ok")

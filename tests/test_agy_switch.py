@@ -232,11 +232,21 @@ class TestAgySwitch(unittest.TestCase):
             self.assertEqual(acc_paid["q5h_gemini"], 90)
             self.assertEqual(acc_paid["q7d_gemini"], 25)
 
-        with mock.patch.object(cloud, "_post_quota", return_value=(False, 403, None)):
+        with mock.patch.object(cloud, "_post_quota", return_value=(False, 403, {"validation_url": "https://accounts.google.com/v3/signin/continue?plt=abc"})):
             ok, err = cloud.refresh_account_quota(acc_paid)
             self.assertFalse(ok)
-            self.assertEqual(err, "HTTP 403")
+            self.assertEqual(err, "需要驗證 (403)")
+            self.assertEqual(acc_paid.get("_validation_url"), "https://accounts.google.com/v3/signin/continue?plt=abc")
             self.assertEqual(acc_paid["q5h_gemini"], 90)
+
+        body_403 = json.dumps({
+            "error": {
+                "code": 403,
+                "details": [{"reason": "VALIDATION_REQUIRED", "metadata": {"validation_url": "https://accounts.google.com/v3/signin/continue?plt=xyz"}}],
+            }
+        })
+        self.assertEqual(cloud.extract_validation_url(body_403), "https://accounts.google.com/v3/signin/continue?plt=xyz")
+        self.assertIsNone(cloud.extract_validation_url('{"error":{"details":[{"metadata":{"validation_url":"http://insecure"}}]}}'))
 
         # 5. 401 -> refresh_access_token -> 200 retry
         acc_retry = {"email": "r@example.com", "access_token": "at", "refresh_token": "rt", "expiry": future}
