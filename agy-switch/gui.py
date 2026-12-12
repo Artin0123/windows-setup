@@ -174,6 +174,8 @@ class App:
         self.msg_label.pack(fill="x", padx=pad_x, pady=(0, gap))
         self._pad_x = pad_x
         self._gap = gap
+        self._btn_gap = round(GAP_H * scale)
+        self._row_h = round(30 * scale)
         self.validation_frame = tk.Frame(root, bg=BG)
         self._validation_items: list[tuple[str, str]] = []
         self._validation_expanded = False
@@ -364,32 +366,26 @@ class App:
                 target_h = max(self._base_win_h, self.root.winfo_reqheight())
                 self.root.geometry(f"{self.root.winfo_width()}x{target_h}")
             return
-        for email, vurl in items:
-            row = tk.Frame(self.validation_frame, bg=CARD, padx=8, pady=4)
-            row.pack(fill="x", pady=(0, 4))
-            tk.Label(
-                row,
-                text=f"{email} 需要 Google 身分驗證 (403)",
-                bg=CARD,
-                fg=ERROR,
-                font=(FONT_FAMILY, FONT_SIZE),
-                anchor="w",
-            ).pack(side="left", fill="x", expand=True)
+        for idx, (email, vurl) in enumerate(items):
+            row = tk.Frame(self.validation_frame, bg=CARD, height=self._row_h)
+            row.pack_propagate(False)
+            row.pack(fill="x", pady=(0, self._btn_gap if idx < len(items) - 1 else 0))
             tk.Button(
                 row,
-                text="開啟驗證",
+                text=f"點擊開啟 {email} 身分驗證 (403)",
                 command=lambda u=vurl: webbrowser.open(u),
-                bg=CARD_ALT,
-                fg=FG,
+                bg=CARD,
+                fg=ERROR,
                 activebackground=SELECTED,
-                activeforeground=FG,
+                activeforeground=ERROR,
                 relief="flat",
                 bd=0,
-                padx=10,
-                pady=2,
+                highlightthickness=0,
+                anchor="w",
+                padx=round(10 * self._scale),
                 font=(FONT_FAMILY, FONT_SIZE),
                 cursor="hand2",
-            ).pack(side="right")
+            ).pack(fill="both", expand=True)
         self.validation_frame.pack(fill="x", padx=self._pad_x, pady=(0, self._gap))
         self.root.update_idletasks()
         max_h = max(self._base_win_h, self.root.winfo_screenheight() - 80)
@@ -431,6 +427,18 @@ class App:
                         self._set_validation_rows(validation_items)
                         if not fail_msgs:
                             self._set_message(f"已刷新全部 {ok_count} 個帳號額度。", "ok")
+                        elif validation_items:
+                            other_fail = len(fail_msgs) - len(validation_items)
+                            if other_fail > 0:
+                                self._set_message(
+                                    f"刷新完成：成功 {ok_count}，{len(validation_items)} 個帳號需要驗證，其他失敗 {other_fail}",
+                                    "error",
+                                )
+                            else:
+                                self._set_message(
+                                    f"刷新完成：成功 {ok_count}，{len(validation_items)} 個帳號需要驗證",
+                                    "error",
+                                )
                         else:
                             self._set_message(f"刷新完成：成功 {ok_count}，失敗 {len(fail_msgs)}（{fail_msgs[0]}）", "error")
                 elif kind == "oauth_added":
