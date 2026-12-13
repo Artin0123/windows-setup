@@ -123,7 +123,7 @@ class App:
 
         # ── 第 1 塊：帳號表格（固定可視 5 列，水平／垂直捲軸依內容自動浮現） ──
         mid = tk.Frame(root, bg=BORDER, padx=1, pady=1)
-        mid.pack(fill="both", expand=True, padx=pad_x, pady=(gap, gap))
+        mid.pack(fill="x", padx=pad_x, pady=(gap, gap))
         mid.grid_rowconfigure(0, weight=1)
         mid.grid_columnconfigure(0, weight=1)
 
@@ -167,12 +167,22 @@ class App:
         self.btn_import = self._button(btns, "匯入帳號", self.on_import)
         self.btn_export = self._button(btns, "匯出帳號", self.on_export)
 
-        # ── 第 3 塊：底部狀態列（所有提示與錯誤都在這裡，不用彈窗） ─────
+        # ── 第 3 塊：底部狀態列（所有提示與錯誤都在這裡，不用彈窗，可多行顯示） ─────
         self.msg_var = tk.StringVar(value="")
         self.msg_label = tk.Label(
-            root, textvariable=self.msg_var, bg=BG, fg=FG, font=(FONT_FAMILY, FONT_SIZE), anchor="w"
+            root,
+            textvariable=self.msg_var,
+            bg=BG,
+            fg=FG,
+            font=(FONT_FAMILY, FONT_SIZE),
+            anchor="nw",
+            justify="left",
         )
-        self.msg_label.pack(fill="x", padx=pad_x, pady=(0, gap))
+        self.msg_label.pack(fill="both", expand=True, padx=pad_x, pady=(0, gap))
+        self.msg_label.bind(
+            "<Configure>",
+            lambda e: self.msg_label.configure(wraplength=max(100, e.width - 4)),
+        )
 
         self.accounts = creds.load_vault()
         self._sync_from_keyring()
@@ -180,7 +190,7 @@ class App:
 
         root.update_idletasks()
         win_w = max(round(660 * scale), root.winfo_reqwidth())
-        win_h = max(round(290 * scale), root.winfo_reqheight())
+        win_h = max(round(440 * scale), root.winfo_reqheight())
         pos_x = max(0, (root.winfo_screenwidth() - win_w) // 2)
         pos_y = max(0, (root.winfo_screenheight() - win_h) // 2)
         root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
