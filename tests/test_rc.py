@@ -28,6 +28,12 @@ class TestRcUnit(unittest.TestCase):
             rc.build_api_url("https://api.example.com/v1/chat/completions"),
             "https://api.example.com/v1/chat/completions",
         )
+        for bad in ("file:///C:/Windows/win.ini", "ftp://example.com/v1", "not-a-url", "https://user:pass@example.com/v1"):
+            with self.assertRaises(ValueError):
+                rc.build_api_url(bad)
+            ok, msg = rc.test_chat_completions(bad, "k", "m")
+            self.assertFalse(ok)
+            self.assertTrue(msg)
 
     def test_clean_commit_message(self):
         self.assertEqual(rc.clean_commit_message("  feat: add login  "), "feat: add login")

@@ -303,9 +303,25 @@ def collect_staged_context(prompt_template: str) -> str | None:
 # ---------------------------------------------------------------------------
 def build_api_url(endpoint: str) -> str:
     base = endpoint.strip().rstrip("/")
+    parsed = urllib.parse.urlparse(base)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        raise ValueError("API 端點必須為有效的 http:// 或 https:// 網址")
+    if parsed.username or parsed.password:
+        raise ValueError("API 端點不允許包含內嵌帳號密碼")
     if base.endswith("/chat/completions"):
         return base
     return f"{base}/chat/completions"
+
+
+class _SafeHttpRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urllib.parse.urlparse(newurl)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            raise urllib.error.URLError("拒絕重新導向至非 HTTP/HTTPS 網址")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_HTTP_OPENER = urllib.request.build_opener(_SafeHttpRedirectHandler())
 
 
 def render_prompt(
@@ -352,7 +368,7 @@ def _post_chat_completions(
         headers["Authorization"] = f"Bearer {api_key.strip()}"
 
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _HTTP_OPENER.open(req, timeout=timeout) as resp:
         return resp.status, resp.read().decode("utf-8", errors="replace")
 
 
@@ -376,6 +392,8 @@ def call_chat_completions(
 
     try:
         _, raw = _post_chat_completions(endpoint, api_key, payload, timeout)
+    except ValueError as e:
+        return False, str(e)
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {e.code} error: {err_body[:400]}") from e
@@ -423,6 +441,8 @@ def test_chat_completions(
         if 200 <= status < 300:
             return True, f"連線成功（{ms}ms）"
         return False, raw.strip() or str(status)
+    except ValueError as e:
+        return False, str(e)
     except urllib.error.HTTPError as e:
         raw_err = e.read().decode("utf-8", errors="replace").strip()
         return False, raw_err or str(e.code)
@@ -541,7 +561,11 @@ class WebConfigHandler(BaseHTTPRequestHandler):
         if not origin:
             return True
         parsed = urllib.parse.urlparse(origin)
-        return parsed.hostname in ("127.0.0.1", "localhost")
+        return (
+            parsed.scheme == "http"
+            and parsed.hostname in ("127.0.0.1", "localhost")
+            and parsed.port == self.server.server_address[1]
+        )
 
     def _read_json_body(self) -> dict:
         raw_len = self.headers.get("Content-Length", "0")
