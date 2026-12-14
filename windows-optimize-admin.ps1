@@ -134,7 +134,7 @@ $steps = @(
         Name = '服務最佳化'
         Run  = {
             $disableServices = @(
-                'DiagTrack', 'WSearch', 'SysMain', 'MapsBroker',
+                'DiagTrack', 'SysMain', 'MapsBroker',
                 'CscService', 'TrkWks', 'PcaSvc'
             )
             $changedCount = 0
@@ -149,23 +149,6 @@ $steps = @(
                 }
             }
             "已套用服務最佳化 ($changedCount 項)"
-        }
-    }
-    @{
-        Name = '清除 Windows 搜尋索引檔'
-        Run  = {
-            # WSearch 已停用，直接清空既有的索引資料庫釋放空間（相容 Win10 Windows.edb 與 Win11 Windows.db）
-            $indexDir = Join-Path $env:ProgramData "Microsoft\Search\Data\Applications\Windows"
-            if (-not (Test-Path $indexDir)) { return @{ Skip = "找不到搜尋索引目錄，跳過。" } }
-
-            $targets = Get-ChildItem -Path $indexDir -File -ErrorAction SilentlyContinue |
-                Where-Object { $_.Name -match '^(Windows\.(edb|db.*)|.*\.(jrs|log|chk))$' }
-            if (-not $targets) { return @{ Skip = "搜尋索引檔已清空，跳過。" } }
-
-            $freedBytes = ($targets | Measure-Object -Property Length -Sum).Sum
-            $targets | Remove-Item -Force -ErrorAction Stop
-            $freedMB = [math]::Round($freedBytes / 1MB, 1)
-            "已清除搜尋索引檔 ($($targets.Count) 個檔案，釋放 ${freedMB} MB)"
         }
     }
     @{
