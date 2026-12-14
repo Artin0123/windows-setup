@@ -155,10 +155,10 @@ $steps = @(
         Name = '停用系統保護並刪除還原點'
         Run  = {
             Disable-ComputerRestore -Drive "C:\" -ErrorAction Stop
-            $vssOut = vssadmin delete shadows /all /quiet 2>&1
+            $vssText = (vssadmin delete shadows /all /quiet 2>&1 | Out-String)
             # vssadmin 在沒有任何還原點時也會返回非 0，僅在非「找不到項目」錯誤時拋出
-            if ($LASTEXITCODE -ne 0 -and ($vssOut -notmatch '找不到|No items found')) {
-                throw "vssadmin 返回錯誤碼 $LASTEXITCODE`: $vssOut"
+            if ($LASTEXITCODE -ne 0 -and ($vssText -notmatch '找不到|No items found')) {
+                throw "vssadmin 返回錯誤碼 $LASTEXITCODE`: $($vssText.Trim())"
             }
             "已停用 C 槽系統保護並清除現有還原點"
         }
