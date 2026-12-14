@@ -26,18 +26,21 @@ Write-Host "----------------------------------------"
 
 $steps = @(
     @{
-        Name = 'Ndu 設定'
-        Run  = {
-            Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\Ndu" -Name "Start" -Value 4 -Type DWord -Force -ErrorAction Stop
-            "已禁用 Ndu 服務"
-        }
-    }
-    @{
         Name = '關閉休眠'
         Run  = {
             powercfg /h off
             if ($LASTEXITCODE -ne 0) { throw "powercfg 返回錯誤碼 $LASTEXITCODE" }
             "已關閉休眠"
+        }
+    }
+    @{
+        Name = '關閉自動睡眠'
+        Run  = {
+            powercfg /change standby-timeout-ac 0
+            if ($LASTEXITCODE -ne 0) { throw "powercfg (AC) 返回錯誤碼 $LASTEXITCODE" }
+            powercfg /change standby-timeout-dc 0
+            if ($LASTEXITCODE -ne 0) { throw "powercfg (DC) 返回錯誤碼 $LASTEXITCODE" }
+            "已將電源睡眠設為從不 (插電 / 電池)"
         }
     }
     @{
@@ -88,6 +91,8 @@ $steps = @(
                 GenAILocalFoundationalModelSettings           = 1
                 SearchbarAllowed                              = 0
                 StandaloneHubsSidebarEnabled                  = 0
+                StartupBoostEnabled                           = 0
+                BackgroundModeEnabled                         = 0
             }
             foreach ($entry in $edgePolicies.GetEnumerator()) {
                 $type = if ($entry.Value -is [int]) { 'DWord' } else { 'String' }
@@ -107,7 +112,14 @@ $steps = @(
                 @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization"; Name = "DODownloadMode"; Value = 0 },
                 @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Device Metadata"; Name = "PreventDeviceMetadataFromNetwork"; Value = 1 },
                 @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent"; Name = "DisableWindowsConsumerFeatures"; Value = 1 },
-                @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager"; Name = "DisableWpbtExecution"; Value = 1 }
+                @{ Path = "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager"; Name = "DisableWpbtExecution"; Value = 1 },
+                # 群組原則：停用 Windows 遊戲錄製和廣播
+                @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR"; Name = "AllowGameDVR"; Value = 0 },
+                # SearchApp 登錄檔瘦身：停用網頁搜尋、搜尋精選與搜尋框網路建議
+                @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search"; Name = "DisableWebSearch"; Value = 1 },
+                @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search"; Name = "ConnectedSearchUseWeb"; Value = 0 },
+                @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search"; Name = "EnableDynamicContentInWSB"; Value = 0 },
+                @{ Path = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer"; Name = "DisableSearchBoxSuggestions"; Value = 1 }
             )
             foreach ($item in $sysPolicies) {
                 if (-not (Test-Path $item.Path)) {
@@ -122,31 +134,17 @@ $steps = @(
         Name = '服務最佳化'
         Run  = {
             $disableServices = @(
-                'DiagTrack', 'WSearch', 'SysMain', 'DPS', 'DusmSvc', 'stisvc', 'MapsBroker',
-                'CscService', 'SharedAccess', 'WebClient', 'TrkWks', 'PcaSvc', 'WdiServiceHost'
+                'DiagTrack', 'WSearch', 'SysMain', 'MapsBroker',
+                'CscService', 'TrkWks', 'PcaSvc'
             )
             $changedCount = 0
             foreach ($svcName in $disableServices) {
                 $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
                 if ($svc) {
-                    # DPS 執行中 Stop-Service 容易卡在 Stop Pending，僅設 Disabled 待重開機生效
-                    if ($svc.Status -eq 'Running' -and $svcName -ne 'DPS') {
+                    if ($svc.Status -eq 'Running') {
                         Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue
                     }
                     Set-Service -Name $svcName -StartupType Disabled -ErrorAction Stop
-                    $changedCount++
-                }
-            }
-
-            # UserSvc 範本服務 (Disabled=4；保留 WpnUserService 系統通知與 CDPUserSvc 跨裝置共用)
-            $userSvcTemplates = @('OneSyncSvc', 'PimIndexMaintenanceSvc', 'UnistoreSvc', 'UserDataSvc')
-            foreach ($svcKey in $userSvcTemplates) {
-                $regPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$svcKey"
-                if (Test-Path $regPath) {
-                    Set-ItemProperty -Path $regPath -Name "Start" -Value 4 -Type DWord -Force -ErrorAction Stop
-                    Get-Service -Name "${svcKey}_*" -ErrorAction SilentlyContinue |
-                        Where-Object { $_.Status -eq 'Running' } |
-                        Stop-Service -Force -ErrorAction SilentlyContinue
                     $changedCount++
                 }
             }
@@ -154,44 +152,32 @@ $steps = @(
         }
     }
     @{
-        Name = 'SearchApp.exe 停用'
+        Name = '清除 Windows 搜尋索引檔'
         Run  = {
-            # 改名為 .bak 釋放 ~260MB 背景預載
-            $searchDir = Get-ChildItem -Path "$env:SystemRoot\SystemApps" -Directory -Filter "Microsoft.Windows.Search_*" -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $searchDir) { return @{ Skip = "找不到 Microsoft.Windows.Search 目錄，跳過。" } }
+            # WSearch 已停用，直接清空既有的索引資料庫釋放空間（相容 Win10 Windows.edb 與 Win11 Windows.db）
+            $indexDir = Join-Path $env:ProgramData "Microsoft\Search\Data\Applications\Windows"
+            if (-not (Test-Path $indexDir)) { return @{ Skip = "找不到搜尋索引目錄，跳過。" } }
 
-            $searchExe = Join-Path $searchDir.FullName "SearchApp.exe"
-            $searchBak = Join-Path $searchDir.FullName "SearchApp.exe.bak"
-            if (Test-Path $searchExe) {
-                takeown /F $searchDir.FullName /A | Out-Null
-                icacls $searchDir.FullName /grant "*S-1-5-32-544:F" | Out-Null
-                takeown /F $searchExe /A | Out-Null
-                icacls $searchExe /grant "*S-1-5-32-544:F" | Out-Null
-                Stop-Process -Name "SearchApp" -Force -ErrorAction SilentlyContinue
-                Start-Sleep -Milliseconds 300
-                if (Test-Path $searchBak) { Remove-Item $searchBak -Force -ErrorAction SilentlyContinue }
-                Rename-Item -Path $searchExe -NewName "SearchApp.exe.bak" -Force -ErrorAction Stop
-                "已停用 SearchApp.exe (改名為 .bak)"
-            } elseif (Test-Path $searchBak) {
-                @{ Skip = "SearchApp.exe 已停用，跳過。" }
-            } else {
-                @{ Skip = "找不到 SearchApp.exe，跳過。" }
-            }
+            $targets = Get-ChildItem -Path $indexDir -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '^(Windows\.(edb|db.*)|.*\.(jrs|log|chk))$' }
+            if (-not $targets) { return @{ Skip = "搜尋索引檔已清空，跳過。" } }
+
+            $freedBytes = ($targets | Measure-Object -Property Length -Sum).Sum
+            $targets | Remove-Item -Force -ErrorAction Stop
+            $freedMB = [math]::Round($freedBytes / 1MB, 1)
+            "已清除搜尋索引檔 ($($targets.Count) 個檔案，釋放 ${freedMB} MB)"
         }
     }
     @{
-        Name = '資料夾自動發現設定'
+        Name = '停用系統保護並刪除還原點'
         Run  = {
-            # 此項實際免提權，寫入 HKCU
-            $bagsPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags"
-            $bagMRUPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU"
-            if (Test-Path $bagsPath) { Remove-Item -Path $bagsPath -Recurse -Force }
-            if (Test-Path $bagMRUPath) { Remove-Item -Path $bagMRUPath -Recurse -Force }
-
-            $folderPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell"
-            if (-not (Test-Path $folderPath)) { New-Item -Path $folderPath -Force | Out-Null }
-            Set-ItemProperty -Path $folderPath -Name "FolderType" -Value "NotSpecified" -Type String -Force
-            "已清除舊資料夾視圖快取並禁用自動發現 (免提權項目)"
+            Disable-ComputerRestore -Drive "C:\" -ErrorAction Stop
+            $vssOut = vssadmin delete shadows /all /quiet 2>&1
+            # vssadmin 在沒有任何還原點時也會返回非 0，僅在非「找不到項目」錯誤時拋出
+            if ($LASTEXITCODE -ne 0 -and ($vssOut -notmatch '找不到|No items found')) {
+                throw "vssadmin 返回錯誤碼 $LASTEXITCODE`: $vssOut"
+            }
+            "已停用 C 槽系統保護並清除現有還原點"
         }
     }
 )
