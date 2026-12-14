@@ -224,7 +224,7 @@ def attach_scroll(widget, scrollbar, horizontal=False):
 
 
 def set_icon(root):
-    """視窗 / 工作列圖示（media-downloader.ico 由 build_icon.py 於建置時產出）。"""
+    """視窗 / 工作列圖示（media-downloader.ico 由 svg2ico.cs 於建置時產出）。"""
     if os.path.exists(ICO):
         try:
             root.iconbitmap(default=ICO)

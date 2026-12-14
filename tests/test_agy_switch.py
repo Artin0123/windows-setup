@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -12,11 +13,17 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agy-switch"))
+_AGY_DIR = Path(__file__).resolve().parent.parent / "agy-switch"
+sys.path.insert(0, str(_AGY_DIR))
 
 import cloud
 import creds
-import gui
+
+# 以獨立模組名載入 agy-switch/gui.py，避免 unittest discover 時與 media-downloader/gui.py 搶 sys.modules["gui"]
+_gui_spec = importlib.util.spec_from_file_location("agy_switch_gui", _AGY_DIR / "gui.py")
+assert _gui_spec and _gui_spec.loader
+gui = importlib.util.module_from_spec(_gui_spec)
+_gui_spec.loader.exec_module(gui)
 
 
 class TestAgySwitch(unittest.TestCase):

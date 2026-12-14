@@ -2,7 +2,7 @@
 
 個人 Windows 環境配置腳本與可攜式小工具集（PowerShell + `.NET Framework` `csc.exe` + Python / Tkinter）。
 
-> **注意**：本 repo 內的安裝與系統腳本（`install-tools.ps1`、`launcher.cs`、`ffmpeg.cs`、`shell-env.ps1`、`windows-optimize*.ps1`）皆配合個人路徑與使用習慣撰寫。若要單獨使用裡面的小工具，建議參考下表直接編譯或複製對應資料夾。
+> **注意**：本 repo 內的安裝與系統腳本（`install-tools.ps1`、`launcher.cs`、`ffmpeg.cs`、`shell-env.ps1`、`windows-optimize-admin.ps1`、`rc/rc.cs`）皆配合個人路徑與使用習慣撰寫。若要單獨使用裡面的小工具，建議參考下表直接編譯或複製對應資料夾。
 
 ---
 
@@ -10,12 +10,12 @@
 
 ### 獨立小工具
 
-| 工具                | 說明                      | 外部相依（需在 `PATH` 中）                  | 備註                                                  |
-| ------------------- | ------------------------- | ------------------------------------------- | ----------------------------------------------------- |
-| `media-downloader/` | 影音／磁力連結下載器 GUI  | `python`、`yt-dlp`、`aria2c`、選用 `ffmpeg` | 只有使用合併／轉檔參數時才需要 `ffmpeg`               |
-| `viewexif/`         | 雙欄圖片中繼資料檢視器    | `python`、`exiftool`                        | 支援拖放圖片或命令列帶入路徑                          |
-| `rclone-operator/`  | Rclone 傳輸與刪除操作介面 | `rclone`                                    | 編譯後產出 `rclone-transfer.exe`、`rclone-delete.exe` |
-| `rc/`               | AI 自動生成 Git Commit CLI | `python`、`git`                             | 指令：`rc`（提交）、`rc u`（復原）、`rc web`（設定頁）、`rc -h` |
+| 工具                | 說明                               | 外部相依（需在 `PATH` 中）                  | 備註                                                              |
+| ------------------- | ---------------------------------- | ------------------------------------------- | ----------------------------------------------------------------- |
+| `media-downloader/` | 影音／磁力連結下載器 GUI           | `python`、`yt-dlp`、`aria2c`、選用 `ffmpeg` | 只有使用合併／轉檔參數時才需要 `ffmpeg`                           |
+| `viewexif/`         | 雙欄圖片中繼資料檢視器             | `python`、`exiftool`                        | 支援拖放圖片或命令列帶入路徑                                      |
+| `rclone-operator/`  | Rclone 傳輸與刪除操作介面          | `rclone`                                    | 編譯後產出 `rclone-transfer.exe`、`rclone-delete.exe`             |
+| `rc/`               | AI 自動生成 Git Commit CLI         | `python`、`git`                             | 指令：`rc`（提交）、`rc u`（復原）、`rc web`（設定頁）、`rc -h`   |
 | `agy-switch/`       | Antigravity (`agy`) 帳號切換器 GUI | `python`                                    | 免 venv、支援瀏覽器 OAuth（PKCE）、檔案匯入與 5h／7d 雙池額度查詢 |
 
 ### 建置與系統腳本
@@ -24,8 +24,8 @@
 * **`svg2ico.cs`**：將 `.svg` 批次轉為多尺寸 Windows `.ico`（16～256 px）。
 * **`launcher.cs`**：無黑窗開機啟動器，自動偵測 Scoop 路徑並掛載 `rclone`。
 * **`ffmpeg.cs`**：借用 Scoop 底下 `kdenlive` 內附 `ffmpeg.exe` 的 shim。
-* **`install-tools.ps1`**：個人用一鍵編譯、產生圖示、部署各工具（含 `rc` 與外部 `codex-proxy`）並註冊開機排程 `Rclone-Startup` 的腳本。
-* **`shell-env.ps1` / `windows-optimize*.ps1`**：終端環境（含 `rc` 路徑與 venv 自動啟動等）與系統設定腳本。
+* **`install-tools.ps1`**：個人用一鍵編譯、產生圖示、部署各工具（含 `rc` 腳本、`rc.exe`／`ffmpeg.exe` shim 與外部 `codex-proxy`）並註冊開機排程 `Rclone-Startup` 的腳本。
+* **`shell-env.ps1` / `windows-optimize-admin.ps1`**：終端環境（PowerShell／Git Bash 設定與 venv 自動啟動等）與統一系統最佳化腳本。
 
 ---
 
@@ -36,9 +36,9 @@
    csc-build.cmd svg2ico.cs
    svg2ico.exe
    ```
-2. 使用 `csc-build.cmd` 編譯對應工具（執行期依賴 Python 的工具需保留同資料夾下的 `*.py`）：
+2. 使用 `csc-build.cmd` 編譯對應工具（執行期依賴 Python 的 GUI 工具需保留同資料夾下的 `*.py`，若要顯示視窗圖示亦需一併保留 `.ico`）：
    * **media-downloader**：`csc-build.cmd media-downloader\media-downloader.cs`（與 `media-downloader\*.py` 放一起）
    * **viewexif**：`csc-build.cmd viewexif\viewexif.cs`（與 `viewexif\*.py` 放一起）
    * **rclone-operator**：`csc-build.cmd rclone-operator\rclone-operator.cs rclone-operator\rclone-core.cs rclone-operator\rclone-native.cs`
    * **agy-switch**：`csc-build.cmd agy-switch\agy-switch.cs`（與 `agy-switch\*.py` 放一起）
-3. `rc/` 為純 Python CLI + Web 設定介面，不需編譯；複製整個 `rc\` 資料夾後以 `python rc\rc.py` 或搭配 `rc\rc.cmd`／shell 函式呼叫即可。
+   * **rc**：`csc-build.cmd exe rc\rc.cs` 編譯出 `rc.exe` 轉發 shim（預設轉發到 `%USERPROFILE%\uwu\portable-tools\rc\rc.py`，`install-tools.ps1` 會將其放入 `<scoop>\shims` 並同步 `rc\rc.py` 與 `rc\web\`；若要單獨放到其他路徑，可透過 `RC_SCRIPT` 環境變數指定 `rc.py` 路徑或直接以 `python rc\rc.py` 執行）

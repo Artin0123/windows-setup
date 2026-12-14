@@ -6,7 +6,7 @@
 #
 # 流程：
 #   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd 編譯成 exe
-#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、agy-switch、rc 含執行期檔案；rc 的 PATH 設定改由 shell-env.ps1 處理）與 <scoop>\shims（ffmpeg，動態偵測 Scoop 路徑）
+#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、agy-switch、rc 含執行期檔案）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
 #   3. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
 #
 # 選用環境變數：
@@ -117,7 +117,8 @@ function Invoke-InstallTools {
             @{ Cs = @('viewexif\viewexif.cs');                 Target = '';       Exes = @('viewexif.exe');                           Dest = (Join-Path $portableDir 'viewexif');         CopyPy = $true },
             @{ Cs = @('agy-switch\agy-switch.cs');             Target = '';       Exes = @('agy-switch.exe');                         Dest = (Join-Path $portableDir 'agy-switch');       CopyPy = $true },
             @{ Cs = @('launcher.cs');                          Target = 'winexe'; Exes = @('launcher.exe');                           Dest = $portableDir;                              CopyPy = $false },
-            @{ Cs = @('ffmpeg.cs');                            Target = 'exe';    Exes = @('ffmpeg.exe');                             Dest = $shimsDir;                                 CopyPy = $false }
+            @{ Cs = @('ffmpeg.cs');                            Target = 'exe';    Exes = @('ffmpeg.exe');                             Dest = $shimsDir;                                 CopyPy = $false },
+            @{ Cs = @('rc\rc.cs');                             Target = 'exe';    Exes = @('rc.exe');                                 Dest = $shimsDir;                                 CopyPy = $false }
         )
         foreach ($t in $targets) {
             Write-Host "-> $($t.Cs -join ', ')" -ForegroundColor Yellow
@@ -147,13 +148,13 @@ function Invoke-InstallTools {
             }
         }
 
-        # 部署 rc（純 Python + Web 設定介面，不需編譯；PATH 由 shell-env.ps1 處理）
+        # 部署 rc（Python + Web 設定介面，rc.exe shim 已由上方編譯至 shims）
         $rcSrc  = Join-Path $repoDir 'rc'
         $rcDest = Join-Path $portableDir 'rc'
         if (Test-Path $rcSrc) {
             Write-Host '-> rc（同步腳本與網頁介面）' -ForegroundColor Yellow
             New-Item -ItemType Directory -Path $rcDest -Force | Out-Null
-            Get-ChildItem $rcSrc -File | ForEach-Object {
+            Get-ChildItem $rcSrc -File | Where-Object { $_.Extension -ne '.cs' } | ForEach-Object {
                 Copy-Item $_.FullName (Join-Path $rcDest $_.Name) -Force
             }
             $rcWebSrc = Join-Path $rcSrc 'web'

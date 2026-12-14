@@ -190,12 +190,6 @@ if ([string]::IsNullOrWhiteSpace($env:GOOGLE_CLOUD_PROJECT) -and
     } catch { }
 }
 
-# rc（AI 自動生成 Git Commit CLI）：僅於 PowerShell 載入時加入 PATH，不寫入系統環境變數
-$__rcDir = "$HOME\uwu\portable-tools\rc"
-if ([IO.Directory]::Exists($__rcDir) -and (($env:Path -split ';') -notcontains $__rcDir)) {
-    $env:Path = "$env:Path;$__rcDir"
-}
-
 __HEADLESS_SNIPPET__
 # PS5 專屬升級熱鍵（Alt+`）：用 AcceptLine 送出 "Clear-Host; pwsh"，讓 .venv 狀態下也能繼承目錄與 PATH；
 # 無頭呼叫與巢狀 pwsh 不註冊。

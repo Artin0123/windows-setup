@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -282,6 +283,62 @@ class TestRcIntegration(unittest.TestCase):
                 self.assertNotIn("- commit-1", prompt)
             finally:
                 os.chdir(prev_cwd)
+
+
+@unittest.skipUnless(sys.platform == "win32", "rc.exe shim 僅適用於 Windows")
+class TestRcShim(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cs_copy = Path(cls._tmp.name) / "rc.cs"
+        shutil.copyfile(ROOT / "rc" / "rc.cs", cs_copy)
+        res = subprocess.run(
+            ["cmd", "/c", str(ROOT / "csc-build.cmd"), "/nopause", "exe", str(cs_copy)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if res.returncode != 0:
+            cls._tmp.cleanup()
+            raise AssertionError(f"csc-build.cmd 編譯失敗:\n{res.stdout}\n{res.stderr}")
+        cls.exe = cs_copy.with_suffix(".exe")
+        if not cls.exe.is_file():
+            cls._tmp.cleanup()
+            raise AssertionError(f"編譯後找不到 {cls.exe}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def _run_shim(self, args, script_path: Path):
+        env = os.environ.copy()
+        env["RC_SCRIPT"] = str(script_path)
+        return subprocess.run(
+            [str(self.exe), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+
+    def test_forwards_help_and_unknown_args(self):
+        repo_rc_py = ROOT / "rc" / "rc.py"
+
+        r_help = self._run_shim(["-h"], repo_rc_py)
+        self.assertEqual(r_help.returncode, 0)
+        self.assertIn("Usage:", r_help.stdout)
+
+        r_bad = self._run_shim(["u", "extra"], repo_rc_py)
+        self.assertEqual(r_bad.returncode, 1)
+        self.assertIn("Unknown argument: u extra", r_bad.stderr)
+
+    def test_missing_script_returns_error(self):
+        missing_py = Path(self._tmp.name) / "missing_rc.py"
+        r = self._run_shim(["-h"], missing_py)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("rc shim:", r.stderr)
 
 
 if __name__ == "__main__":

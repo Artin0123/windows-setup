@@ -852,9 +852,13 @@ class GuiAppTests(unittest.TestCase):
         from tkinter import ttk
         app = self.make_app(self.TOOLS_ALL)
         style = ttk.Style(app.root)
-        default = style.lookup("TNotebook.Tab", "padding")
-        selected = style.lookup("TNotebook.Tab", "padding", ["selected"])
-        active = style.lookup("TNotebook.Tab", "padding", ["active"])
+        def norm_pad(v):
+            if isinstance(v, str):
+                return tuple(int(x) for x in v.split())
+            return tuple(int(x) for x in v)
+        default = norm_pad(style.lookup("TNotebook.Tab", "padding"))
+        selected = norm_pad(style.lookup("TNotebook.Tab", "padding", ["selected"]))
+        active = norm_pad(style.lookup("TNotebook.Tab", "padding", ["active"]))
         self.assertEqual(selected, self.theme.TAB_PAD)
         self.assertEqual(default, self.theme.TAB_PAD)
         self.assertEqual(active, self.theme.TAB_PAD)
@@ -1092,6 +1096,7 @@ class GuiStage3Tests(unittest.TestCase):
         self.assertFalse(hasattr(app, "btn_default_outdir"))
         self.assertFalse(hasattr(app, "on_fill_default_outdir"))
         app.var_outdir.set("D:\\舊的")
+        app.save_path()
         self.assertEqual(app.cfg["output_dir"], "D:\\舊的")
         # 取消：欄位與設定都不動
         with mock.patch.object(self.gui.filedialog, "askdirectory", return_value="") as ask:
@@ -1110,38 +1115,45 @@ class GuiStage3Tests(unittest.TestCase):
         self.assertIn("已儲存", app.var_status.get())
 
     def test_output_dir_autosave_semantics(self):
-        """位置欄：未設定就空著（不自動填預設路徑）；文字變化即自動儲存；
-        相對名稱不覆蓋 cfg；清空＝回未設定。"""
+        """位置欄：未設定就空著（不自動填預設路徑）；輸入時自動剝除頭尾引號，
+        實際存檔交由 FocusOut / Return / save_path()；相對名稱不覆蓋 cfg；清空＝回未設定。"""
         app = self.make_app()
         self.assertEqual(app.var_outdir.get(), "")      # 不自動填預設路徑
         self.assertEqual(config.parse_output_dir(app.cfg.get("output_dir") or ""),
                          "")                            # 空未設定：不再 fallback
         self.assertFalse(hasattr(app, "btn_save_outdir"))  # 已移除儲存按鈕
-        self.assertFalse(app.ent_outdir.bind("<Return>"))
-        # 絕對路徑 → 文字變化自動存回
+        self.assertTrue(app.ent_outdir.bind("<Return>"))
+        self.assertTrue(app.ent_outdir.bind("<FocusOut>"))
+        # 絕對路徑 → save_path() 存回
         app.var_outdir.set("D:\\自訂下載")
+        app.save_path()
         self.assertEqual(app.cfg["output_dir"], "D:\\自訂下載")
-        # 帶引號 → 自動移除引號並更新顯示與設定
+        # 帶引號 → 文字變動時即自動移除引號；save_path() 存回設定
         app.var_outdir.set(r'"C:\Users\artin\Downloads\Rclone"')
         self.assertEqual(app.var_outdir.get(), r"C:\Users\artin\Downloads\Rclone")
+        app.save_path()
         self.assertEqual(app.cfg["output_dir"], r"C:\Users\artin\Downloads\Rclone")
         # 正斜線 → 不改寫顯示，但底層設定仍會正規化為反斜線路徑
         app.var_outdir.set("C:/Users/artin/Downloads/Rclone")
+        app.save_path()
         self.assertEqual(app.var_outdir.get(), "C:/Users/artin/Downloads/Rclone")
         self.assertEqual(app.cfg["output_dir"], r"C:\Users\artin\Downloads\Rclone")
         # 相對名稱 → 不覆蓋 cfg，欄位留著可以繼續輸入
         app.var_outdir.set("R")
+        app.save_path()
         self.assertEqual(app.cfg["output_dir"], r"C:\Users\artin\Downloads\Rclone")
         self.assertEqual(app.var_outdir.get(), "R")
-        # 清空 → 自動存成未設定（下載前會被提示設定）
+        # 清空 → save_path() 存成未設定（下載前會被提示設定）
         app.var_outdir.set("")
+        app.save_path()
         self.assertEqual(app.cfg["output_dir"], "")
         self.assertEqual(app.var_outdir.get(), "")         # 不自動跳出路徑
 
     def test_download_blocked_on_invalid_outdir_field(self):
         """位置欄有字但不是絕對路徑 → 下載/開啟擋下提示，不靜默用营幕後的舊位置。"""
         app = self.make_app(links="https://a.com/1")
-        app.var_outdir.set("D:\\dl")                 # 文字變化自動存好合法位置
+        app.var_outdir.set("D:\\dl")                 # 先存好合法位置
+        app.save_path()
         self.assertEqual(app.cfg["output_dir"], "D:\\dl")
         app.var_outdir.set("R")                     # 欄位改成相對路徑
         with mock.patch.object(runner, "DownloadJob") as job_cls:
@@ -1911,21 +1923,23 @@ class GuiStage3Tests(unittest.TestCase):
 
         out_tmp = tempfile.mkdtemp(prefix="md-out-")
         self.addCleanup(shutil.rmtree, out_tmp, ignore_errors=True)
-        # 情境 1：缺 ffmpeg 仍要合併（-f 含 +）
+        # 情境 1：缺 ffmpeg 仍要合併（-f 含 +）→ 直接阻擋，再按也不會啟動下載
         app = self.make_app(links="https://a.com/1")   # TOOLS_ALL 的 ffmpeg = None
         app.var_outdir.set(out_tmp)
         app.var_args.set("-f worstvideo+worstaudio")
         with mock.patch.object(runner, "DownloadJob", FakeJob):
-            app.on_download()                          # 第一次：只提示
+            app.on_download()
             self.assertIn("ffmpeg", app.var_status.get())
             self.assertIsNone(app.job)
-            app.on_download()                          # 第二次：真的下載
-            self.assertEqual(app.var_status.get(), "下載完成")
-            self.assertIsNone(app._dl_confirm)         # 確認狀態已清
-        # 情境 2：多磁力 + --select-file（全域選項）
+            self.assertIsNone(app._dl_confirm)
+            app.on_download()                          # 第二次仍被阻擋
+            self.assertIn("ffmpeg", app.var_status.get())
+            self.assertIsNone(app.job)
+        # 情境 2：多磁力（批量模式）+ --select-file（全域選項）
         m1 = "magnet:?xt=urn:btih:" + "0" * 40
         m2 = "magnet:?xt=urn:btih:" + "1" * 40
-        app2 = self.make_app(engine="aria2c", links=m1 + " " + m2)
+        app2 = self.make_app(engine="aria2c")
+        app2._batch_urls = [m1, m2]
         app2.var_outdir.set(out_tmp)
         app2.var_args.set("--select-file=1")
         with mock.patch.object(runner, "DownloadJob", FakeJob):
