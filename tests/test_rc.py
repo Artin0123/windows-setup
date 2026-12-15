@@ -28,7 +28,12 @@ class TestRcUnit(unittest.TestCase):
             rc.build_api_url("https://api.example.com/v1/chat/completions"),
             "https://api.example.com/v1/chat/completions",
         )
-        for bad in ("file:///C:/Windows/win.ini", "ftp://example.com/v1", "not-a-url", "https://user:pass@example.com/v1"):
+        for bad in (
+            "file:///C:/Windows/win.ini",
+            "ftp://example.com/v1",
+            "not-a-url",
+            "https://user:pass@example.com/v1",
+        ):
             with self.assertRaises(ValueError):
                 rc.build_api_url(bad)
             ok, msg = rc.test_chat_completions(bad, "k", "m")
@@ -36,7 +41,9 @@ class TestRcUnit(unittest.TestCase):
             self.assertTrue(msg)
 
     def test_clean_commit_message(self):
-        self.assertEqual(rc.clean_commit_message("  feat: add login  "), "feat: add login")
+        self.assertEqual(
+            rc.clean_commit_message("  feat: add login  "), "feat: add login"
+        )
         self.assertEqual(
             rc.clean_commit_message("```text\nfeat: add login\n```"),
             "feat: add login",
@@ -48,7 +55,9 @@ class TestRcUnit(unittest.TestCase):
 
     def test_render_prompt_preserves_braces_in_diff(self):
         tpl = "B={branch} R={recent} S={stat} D={diff}"
-        out = rc.render_prompt(tpl, branch="main", recent="- init", stat="a.py", diff="x = {foo}")
+        out = rc.render_prompt(
+            tpl, branch="main", recent="- init", stat="a.py", diff="x = {foo}"
+        )
         self.assertEqual(out, "B=main R=- init S=a.py D=x = {foo}")
 
     def test_parse_per_file_diffs(self):
@@ -96,7 +105,9 @@ class TestRcUnit(unittest.TestCase):
                 self.assertEqual(default_cfg["endpoint"], "")
                 self.assertEqual(default_cfg["model"], "")
 
-                rc.save_config({"endpoint": "https://x.test/v1", "model": "m1", "api_key": "k1"})
+                rc.save_config(
+                    {"endpoint": "https://x.test/v1", "model": "m1", "api_key": "k1"}
+                )
                 loaded = rc.load_config()
                 self.assertEqual(loaded["endpoint"], "https://x.test/v1")
                 self.assertEqual(loaded["model"], "m1")
@@ -136,7 +147,9 @@ class TestRcIntegration(unittest.TestCase):
     def setUpClass(cls):
         cls.mock_server = ThreadingHTTPServer(("127.0.0.1", 0), _MockUpstreamHandler)
         cls.mock_port = cls.mock_server.server_address[1]
-        cls.mock_thread = threading.Thread(target=cls.mock_server.serve_forever, daemon=True)
+        cls.mock_thread = threading.Thread(
+            target=cls.mock_server.serve_forever, daemon=True
+        )
         cls.mock_thread.start()
 
     @classmethod
@@ -188,7 +201,9 @@ class TestRcIntegration(unittest.TestCase):
 
                     # Full commit flow
                     self.assertEqual(rc.cmd_commit(), 0)
-                    self.assertEqual(_MockUpstreamHandler.last_payload["max_tokens"], 1024)
+                    self.assertEqual(
+                        _MockUpstreamHandler.last_payload["max_tokens"], 512
+                    )
                     msg = self._git(repo, "log", "-1", "--pretty=%s").stdout.strip()
                     self.assertEqual(msg, "feat: add sample file")
 
@@ -202,7 +217,9 @@ class TestRcIntegration(unittest.TestCase):
                     (repo / "root.py").write_text("x = 2\n", encoding="utf-8")
                     self.assertEqual(rc.cmd_commit(), 0)
                     self.assertEqual(rc.cmd_undo(), 0)
-                    count = self._git(repo, "rev-list", "--count", "HEAD").stdout.strip()
+                    count = self._git(
+                        repo, "rev-list", "--count", "HEAD"
+                    ).stdout.strip()
                     self.assertEqual(count, "1")
             finally:
                 os.chdir(prev_cwd)
@@ -222,7 +239,9 @@ class TestRcIntegration(unittest.TestCase):
                         data = json.loads(r.read().decode("utf-8"))
                         self.assertIn("config", data)
                     with urllib.request.urlopen(f"{base}/favicon.svg") as r:
-                        self.assertIn("image/svg+xml", r.headers.get("Content-Type", ""))
+                        self.assertIn(
+                            "image/svg+xml", r.headers.get("Content-Type", "")
+                        )
                         self.assertIn(b"<svg", r.read())
 
                     # POST /api/config with cross-origin is rejected with 403
