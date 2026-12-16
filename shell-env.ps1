@@ -238,10 +238,9 @@ if ($PSVersionTable.PSVersion.Major -le 5 -and -not $__isHeadless) {
             $__hotkeyBound = $true
         } catch { }
 
-        # 僅在熱鍵註冊成功、從 PS5 升級而來且 stdin 為真實主控台時，清空殘留按鍵並以 Reflection.Emit 注入一次合成 Alt+` 觸發預填
+        # 僅在熱鍵註冊成功、從 PS5 升級而來且 stdin 為真實主控台時，以 Reflection.Emit 備妥後清空殘留按鍵並注入一次合成 Alt+` 觸發預填
         if ($__hotkeyBound -and $__fromPs5 -and -not [Console]::IsInputRedirected) {
             try {
-                while ([Console]::KeyAvailable) { $null = [Console]::ReadKey($true) }
                 if (-not $global:__k32InjectType) {
                     $__ab = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('__PwshK32'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
                     $__tb = $__ab.DefineDynamicModule('M').DefineType('K32', 'Public,Abstract,Sealed')
@@ -256,6 +255,7 @@ if ($PSVersionTable.PSVersion.Major -le 5 -and -not $__isHeadless) {
                     $__buf[0] = 1; $__buf[4] = 1; $__buf[8] = 1; $__buf[10] = 0xC0; $__buf[12] = 0x29; $__buf[14] = 0x60; $__buf[16] = 2
                     [Buffer]::BlockCopy($__buf, 0, $__buf, 20, 20); $__buf[24] = 0
                     $__written = [uint32]0
+                    while ([Console]::KeyAvailable) { $null = [Console]::ReadKey($true) }
                     if ($global:__k32InjectType::WriteConsoleInputW($__h, $__buf, [uint32]2, [ref]$__written) -and $__written -eq 2) {
                         $global:__pwshPrefillPending = $true
                     }
