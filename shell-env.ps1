@@ -421,7 +421,7 @@ foreach ($psProfilePath in ($psTargets | Where-Object { $_ -notmatch 'WindowsPow
 $venvPsInner = @'
 __HEADLESS_SNIPPET__
 
-# 1. 歷史紀錄最佳化（僅互動：避免無頭行程載入 PSReadLine 模組）
+# 1. 歷史紀錄與提示色最佳化（僅互動：避免無頭行程載入 PSReadLine 模組）
 if (-not $__isHeadless) {
     Set-PSReadLineOption -HistoryNoDuplicates -AddToHistoryHandler {
         param([string]$line)
@@ -429,6 +429,15 @@ if (-not $__isHeadless) {
         if ($line.StartsWith(" ")) { return $false }
         return $true
     }
+    # 補全提示改用 ANSI Dim（2m）避開預設 256 色 238 在 Zed 深色主題下幾乎隱形的問題，
+    # 並將 Parameter 改為 Gray（37m）讓深／淺色主題下「已輸入（含參數）vs 補全提示」皆清晰區分；
+    # 獨立 try/catch 避免全新 Windows 的 PS 5.1（舊版 PSReadLine 2.0 無 InlinePrediction）報錯並連累歷史設定。
+    try {
+        Set-PSReadLineOption -Colors @{
+            Parameter        = 'Gray'
+            InlinePrediction = "$([char]27)[2m"
+        }
+    } catch { }
 }
 
 # 2. 虛擬環境自動切換（僅認 PATH[0]，避免只有 VIRTUAL_ENV 或被其他工具插隊的半啟動）
