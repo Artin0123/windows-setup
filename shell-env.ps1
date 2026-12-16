@@ -191,17 +191,78 @@ if ([string]::IsNullOrWhiteSpace($env:GOOGLE_CLOUD_PROJECT) -and
 }
 
 __HEADLESS_SNIPPET__
-# PS5 專屬升級熱鍵（Alt+`）：用 AcceptLine 送出 "Clear-Host; pwsh"，讓 .venv 狀態下也能繼承目錄與 PATH；
-# 無頭呼叫與巢狀 pwsh 不註冊。
+# 互動熱鍵（Alt+`）：僅在輸入列為空（或全空白）時觸發，避免覆蓋正在打字的指令，也防 PS5 升級預填後連按第二下誤執行。
+# - PS5：送出帶一次性標記的 "Clear-Host; pwsh -NoLogo" 升級至 pwsh 7（繼承 cwd 與 PATH/.venv，不顯示版本橫幅），並在 pwsh 退出後清掉標記以免污染後續手動 pwsh。
+# - pwsh 7：一般互動直接填入服務啟動指令並按 Enter；若帶有 PS5 升級標記，則先清空啟動期間殘留的鍵盤緩衝（防連按誤觸），
+#   再透過 Reflection.Emit 呼叫 WriteConsoleInputW（~25ms，避開 Add-Type 觸發 Roslyn 耗時 ~450ms）注入一次合成 Alt+` 讓 ReadLine 預填指令但不按 Enter。
+# 效能：一般 pwsh 7 啟動不經 Reflection.Emit（0ms 額外開銷）；無頭行程立刻清除殘留標記且不註冊熱鍵。
 if ($PSVersionTable.PSVersion.Major -le 5 -and -not $__isHeadless) {
     try {
         Set-PSReadLineKeyHandler -Chord 'Alt+`' -BriefDescription 'UpgradeToPwsh' `
-            -Description 'Clear screen and start pwsh' -ScriptBlock {
+            -Description 'Clear screen and start pwsh with prefilled command (empty line only)' -ScriptBlock {
+            $line = $null; $cursor = $null
+            [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+            if (-not [string]::IsNullOrWhiteSpace($line)) { return }
             [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
-            [Microsoft.PowerShell.PSConsoleReadLine]::Insert('Clear-Host; pwsh')
+            [Microsoft.PowerShell.PSConsoleReadLine]::Insert(' [Environment]::SetEnvironmentVariable("__PWSH_PREFILL","1"); Clear-Host; try { pwsh -NoLogo } finally { [Environment]::SetEnvironmentVariable("__PWSH_PREFILL",$null) }')
             [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
         }
     } catch { }
+} elseif ($PSVersionTable.PSVersion.Major -ge 7) {
+    # 無論是否無頭，一律先讀出並清除 __PWSH_PREFILL，防止洩漏給子程序（python / git / 巢狀 pwsh）
+    $__fromPs5 = [Environment]::GetEnvironmentVariable('__PWSH_PREFILL') -eq '1'
+    if ($__fromPs5) { [Environment]::SetEnvironmentVariable('__PWSH_PREFILL', $null) }
+    $global:__pwshPrefillPending = $false
+
+    if (-not $__isHeadless) {
+        $__hotkeyBound = $false
+        try {
+            Set-PSReadLineKeyHandler -Chord 'Alt+`' -BriefDescription 'StartLocalServer' `
+                -Description 'Start local server (empty line only; prefill only when upgraded from PS5)' -ScriptBlock {
+                $pending = $global:__pwshPrefillPending
+                $global:__pwshPrefillPending = $false
+                $line = $null; $cursor = $null
+                [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+                if (-not [string]::IsNullOrWhiteSpace($line)) { return }
+
+                $cmd = '$env:ANTIGRAVITY_CDE = ''true''; $env:AGY_CLI_DISABLE_AUTO_UPDATE = ''true''; $env:AGY_METRICS_OPEN_BROWSER = ''1''; python "$env:USERPROFILE\.gemini\config\plugins\agy-metrics\server.py"'
+                # $cmd = '$env:OPENCODE_PASSWORD = " "; opencode serve --hostname 0.0.0.0'
+                # $cmd = 'pi-web -H 0.0.0.0 --no-open'
+
+                [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
+                [Microsoft.PowerShell.PSConsoleReadLine]::Insert(" $cmd")
+                if (-not $pending) {
+                    [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
+                }
+            }
+            $__hotkeyBound = $true
+        } catch { }
+
+        # 僅在熱鍵註冊成功、從 PS5 升級而來且 stdin 為真實主控台時，清空殘留按鍵並以 Reflection.Emit 注入一次合成 Alt+` 觸發預填
+        if ($__hotkeyBound -and $__fromPs5 -and -not [Console]::IsInputRedirected) {
+            try {
+                while ([Console]::KeyAvailable) { $null = [Console]::ReadKey($true) }
+                if (-not $global:__k32InjectType) {
+                    $__ab = [Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly([Reflection.AssemblyName]::new('__PwshK32'), [Reflection.Emit.AssemblyBuilderAccess]::Run)
+                    $__tb = $__ab.DefineDynamicModule('M').DefineType('K32', 'Public,Abstract,Sealed')
+                    $__tb.DefinePInvokeMethod('GetStdHandle', 'kernel32.dll', 'Public,Static,PinvokeImpl', 'Standard', [IntPtr], @([int]), 'Winapi', 'Unicode').SetImplementationFlags('PreserveSig')
+                    $__tb.DefinePInvokeMethod('WriteConsoleInputW', 'kernel32.dll', 'Public,Static,PinvokeImpl', 'Standard', [bool], @([IntPtr], [byte[]], [uint32], [uint32].MakeByRefType()), 'Winapi', 'Unicode').SetImplementationFlags('PreserveSig')
+                    $global:__k32InjectType = $__tb.CreateType()
+                }
+                $__h = $global:__k32InjectType::GetStdHandle(-10)
+                if ($__h -ne [IntPtr]::Zero -and $__h -ne [IntPtr]::new(-1)) {
+                    # 兩筆 20-byte Win32 INPUT_RECORD（KeyDown + KeyUp）：EventType=1, bKeyDown=1/0, Repeat=1, VK_OEM_3=0xC0, Scan=0x29, Char='`'(0x60), LEFT_ALT=2
+                    $__buf = [byte[]]::new(40)
+                    $__buf[0] = 1; $__buf[4] = 1; $__buf[8] = 1; $__buf[10] = 0xC0; $__buf[12] = 0x29; $__buf[14] = 0x60; $__buf[16] = 2
+                    [Buffer]::BlockCopy($__buf, 0, $__buf, 20, 20); $__buf[24] = 0
+                    $__written = [uint32]0
+                    if ($global:__k32InjectType::WriteConsoleInputW($__h, $__buf, [uint32]2, [ref]$__written) -and $__written -eq 2) {
+                        $global:__pwshPrefillPending = $true
+                    }
+                }
+            } catch { }
+        }
+    }
 }
 
 # 無頭且 stdin 被重導時的 rg 防呆：無路徑且非管線輸入時補 '.'，避免等未送 EOF 的管道卡死；互動終端零介入。
