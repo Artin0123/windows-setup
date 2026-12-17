@@ -252,24 +252,6 @@ $steps = @(
         }
     }
     @{
-        Name = '移除多餘開機常駐圖示'
-        Run  = {
-            # [原則 2] 僅移除工作列右下角 SecurityHealthSystray.exe 盾牌圖示（省約 12MB 記憶體）
-            # 不影響 Windows Defender 防毒引擎、防火牆與從開始選單開啟「Windows 安全性」介面
-            $runPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
-            $prop = Get-ItemProperty -Path $runPath -Name "SecurityHealth" -ErrorAction SilentlyContinue
-            $proc = Get-Process -Name "SecurityHealthSystray" -ErrorAction SilentlyContinue
-            if (-not $prop -and -not $proc) { return @{ Skip = "開機啟動項與常駐程序皆已無 SecurityHealthSystray，跳過。" } }
-            if ($prop) {
-                Remove-ItemProperty -Path $runPath -Name "SecurityHealth" -Force -ErrorAction Stop
-            }
-            if ($proc) {
-                Stop-Process -Name "SecurityHealthSystray" -Force -ErrorAction SilentlyContinue
-            }
-            "已移除並立即結束 SecurityHealthSystray 常駐圖示（防毒本體維持正常運作）"
-        }
-    }
-    @{
         Name = '硬體與第三方軟體按需最佳化'
         Run  = {
             # 僅在偵測到對應硬體服務／驅動／軟體排程存在時才處理，不存在則靜默略過，維持腳本跨機通用
