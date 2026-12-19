@@ -24,12 +24,17 @@ $steps = @(
     @{
         Name = '資料夾自動發現設定'
         Run  = {
+            $folderPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell"
+            $curType = (Get-ItemProperty -Path $folderPath -Name "FolderType" -ErrorAction SilentlyContinue).FolderType
+            if ($curType -eq "NotSpecified") {
+                return @{ Skip = "已停用資料夾自動發現，跳過（保留現有資料夾視圖排版）。" }
+            }
+
             $bagsPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags"
             $bagMRUPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU"
             if (Test-Path $bagsPath) { Remove-Item -Path $bagsPath -Recurse -Force }
             if (Test-Path $bagMRUPath) { Remove-Item -Path $bagMRUPath -Recurse -Force }
 
-            $folderPath = "HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell"
             if (-not (Test-Path $folderPath)) { New-Item -Path $folderPath -Force | Out-Null }
             Set-ItemProperty -Path $folderPath -Name "FolderType" -Value "NotSpecified" -Type String -Force -ErrorAction Stop
             "已清除舊資料夾視圖快取並停用自動發現"
@@ -43,9 +48,10 @@ $steps = @(
                 $p = "HKCU:\Control Panel\Input Method\Hot Keys\$id"
                 if (-not (Test-Path $p)) { New-Item -Path $p -Force | Out-Null }
                 Set-ItemProperty -Path $p -Name "Key Modifiers" -Value ([byte[]](0x00,0xc0,0x00,0x00)) -Type Binary -Force -ErrorAction Stop
+                Set-ItemProperty -Path $p -Name "Target IME" -Value ([byte[]](0x00,0x00,0x00,0x00)) -Type Binary -Force -ErrorAction Stop
                 Set-ItemProperty -Path $p -Name "Virtual Key" -Value ([byte[]](0xff,0x00,0x00,0x00)) -Type Binary -Force -ErrorAction Stop
             }
-            "已停用輸入法 Ctrl + Space 快捷鍵 (00000010 / 00000070)"
+            "已停用輸入法 Ctrl + Space 快捷鍵 (00000010 / 00000070，重登後生效)"
         }
     }
     @{
