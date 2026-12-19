@@ -98,7 +98,7 @@ class Launcher {
             if (rDir != null) {
                 var rcloneProc = StartHidden(
                     Path.Combine(rDir, "rclone.exe"),
-                    "mount \"Google Drive\": D: --vfs-cache-mode full --vfs-cache-max-size 2G --dir-cache-time 48h --poll-interval 1m --network-mode --no-console --rc --rc-no-auth",
+                    "mount \"Google Drive\": D: --vfs-cache-mode full --vfs-cache-max-size 2G --dir-cache-time 168h --poll-interval 10s --network-mode --no-console --rc --rc-no-auth",
                     rDir
                 );
                 if (rcloneProc != null) {

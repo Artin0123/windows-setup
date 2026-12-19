@@ -21,7 +21,8 @@ namespace RcloneOperator
 
     internal sealed class Plan
     {
-        public string Name = "", Verb = "copy", From = "", To = "", RefreshDir = "/", Direction = "", Describe = "", RcAddr = "127.0.0.1:5572";
+        public string Name = "", Verb = "copy", From = "", To = "", RefreshDir = "", Direction = "", Describe = "", RcAddr = "127.0.0.1:5572";
+        public bool NeedsRefresh = false;
     }
 
     internal sealed class MountInfo
@@ -488,10 +489,21 @@ namespace RcloneOperator
             return code;
         }
 
+        public static string NormalizeRefreshDir(string dir)
+        {
+            return (dir ?? "").Replace('\\', '/').Trim('/');
+        }
+
+        public static string NormalizeRcAddr(string rcAddr)
+        {
+            string addr = (rcAddr ?? "").Trim();
+            return addr.Length == 0 ? "127.0.0.1:5572" : addr;
+        }
+
         public void RefreshMount(string dir, string rcAddr)
         {
-            string cur = (dir ?? "").Replace('\\', '/').Trim('/');
-            string addr = string.IsNullOrEmpty(rcAddr) ? "127.0.0.1:5572" : rcAddr;
+            string cur = NormalizeRefreshDir(dir);
+            string addr = NormalizeRcAddr(rcAddr);
             _write("正在刷新掛載點（dir=/" + cur + "）…", OutKind.Dim);
 
             string firstErr = "";
@@ -606,7 +618,8 @@ namespace RcloneOperator
                     Verb = isDir ? "copy" : "copyto",
                     From = JoinRemote(srcMount.Remote, relRemote),
                     To = Path.Combine(destRoot, relWin),
-                    RefreshDir = ParentRemoteDir(relRemote),
+                    RefreshDir = "",
+                    NeedsRefresh = false,
                     Direction = "下載",
                     RcAddr = srcMount.RcAddr
                 };
@@ -635,6 +648,7 @@ namespace RcloneOperator
                 From = norm,
                 To = target,
                 RefreshDir = "/" + up,
+                NeedsRefresh = true,
                 Direction = "上傳",
                 Describe = norm + "\r\n      → " + target,
                 RcAddr = ulMount.RcAddr
@@ -651,6 +665,7 @@ namespace RcloneOperator
                 Verb = isDir ? "purge" : "deletefile",
                 From = JoinRemote(srcMount.Remote, relRemote),
                 RefreshDir = ParentRemoteDir(relRemote),
+                NeedsRefresh = true,
                 Direction = "刪除",
                 RcAddr = srcMount.RcAddr
             };

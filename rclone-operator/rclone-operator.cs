@@ -510,9 +510,33 @@ namespace RcloneOperator
 #endif
 
             int ok = 0, fail = 0;
+            List<KeyValuePair<string, string>> pendingRefreshes = new List<KeyValuePair<string, string>>();
+            HashSet<string> seenRefreshes = new HashSet<string>(StringComparer.Ordinal);
             foreach (Plan plan in plans)
             {
-                if (Execute(plan)) ok++; else fail++;
+                if (Execute(plan))
+                {
+                    ok++;
+                    if (plan.NeedsRefresh)
+                    {
+                        string normAddr = RcloneCore.NormalizeRcAddr(plan.RcAddr);
+                        string normDir = RcloneCore.NormalizeRefreshDir(plan.RefreshDir);
+                        string key = normAddr.ToUpperInvariant() + "\0" + normDir;
+                        if (seenRefreshes.Add(key))
+                            pendingRefreshes.Add(new KeyValuePair<string, string>(normAddr, normDir));
+                    }
+                }
+                else
+                {
+                    fail++;
+                }
+            }
+
+            if (pendingRefreshes.Count > 0)
+            {
+                Write("", OutKind.Normal);
+                foreach (KeyValuePair<string, string> target in pendingRefreshes)
+                    _rclone.RefreshMount(target.Value, target.Key);
             }
 
             Write("", OutKind.Normal);
@@ -536,7 +560,6 @@ namespace RcloneOperator
             Write(success ? p.Direction + "完成：" + p.Name : p.Direction + "失敗（rclone 回傳 " + code + "）",
                 success ? OutKind.Ok : OutKind.Err);
 
-            if (success) _rclone.RefreshMount(p.RefreshDir, p.RcAddr);
             return success;
         }
 
