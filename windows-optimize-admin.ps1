@@ -13,6 +13,7 @@
 #     Edge 啟動增強／背景執行／個人化活動紀錄、系統活動歷程記錄、傳遞最佳化 (DODownloadMode)、裝置中繼資料、GameDVR、網路探索與共用（維持公用網路預設）
 #   - 移至使用者層：輸入法 Ctrl + Space 快捷鍵（移至 windows-optimize.ps1，僅改 HKCU 免管理員權限）
 #   - 避免介面衝突與非預期殘影（原則 1 & 4）：AllowTelemetry（設為 0 會使診斷資料兩選項皆未選，日後在設定頁點選「必要」會互相覆蓋衝突）、DisableWindowsConsumerFeatures（在 LTSC 無消費推廣 App，卻會在開始選單頁出現非預期的「由組織管理」黃字）、
+#     UserFeedbackAllowed（會鎖定 Edge 外觀「自訂工具列」內的意見反應開關並顯示「由組織管理」；純屬主動觸發入口，不涉及背景遙測，故改交手動決定是否隱藏按鈕）、
 #     AMD Crash Defender（停用 amdfendr／amdfendrmgr 會使裝置管理員 ROOT\AMDLOG\0000 出現代碼 32 黃色驚嘆號）
 #   - 保留原生不可替代能力（原則 2）：WebClient（+ MRxDAV）、CDPSvc（+ CDPUserSvc）、SSDPSRV（+ upnphost）
 #   - 保持腳本純粹（不介入一般第三方軟體）：Firefox Default Browser Agent 排程（僅保留 Windows 本身、硬體驅動與 Microsoft 生態如 Office）
@@ -73,7 +74,6 @@ $steps = @(
                 DnsOverHttpsMode                              = 'automatic'
                 DnsOverHttpsTemplates                         = 'https://8lowgtazs2.cloudflare-gateway.com/dns-query{?dns}'
                 SpotlightExperiencesAndRecommendationsEnabled = 0
-                UserFeedbackAllowed                           = 0
                 DiagnosticData                                = 0
                 GenAILocalFoundationalModelSettings           = 1
                 SearchbarAllowed                              = 0
