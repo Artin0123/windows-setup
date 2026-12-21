@@ -1,8 +1,8 @@
 # windows-setup
 
-個人 Windows 環境配置腳本與可攜式小工具集（PowerShell + `.NET Framework` `csc.exe` + Python / Tkinter）。
+個人 Windows 環境配置腳本與可攜式小工具集（PowerShell + `.NET Framework` `csc.exe` + Python / Tkinter + AutoHotkey v2）。
 
-> **注意**：本 repo 內的安裝與系統腳本（`install-tools.ps1`、`launcher.cs`、`ffmpeg.cs`、`shell-env.ps1`、`windows-optimize*.ps1`、`rc/rc.cs`）皆配合個人路徑與使用習慣撰寫。若要單獨使用裡面的小工具，建議參考下表直接編譯或複製對應資料夾。
+> **注意**：本 repo 內的安裝與系統腳本（`install-tools.ps1`、`launcher.ahk`、`ffmpeg.cs`、`shell-env.ps1`、`windows-optimize*.ps1`、`rc/rc.cs`）皆配合個人路徑與使用習慣撰寫。若要單獨使用裡面的小工具，建議參考下表直接編譯或複製對應資料夾。
 
 ---
 
@@ -22,7 +22,8 @@
 
 - **`csc-build.cmd`**：免安裝 VS 的 `.NET Framework 4.x` (`csc.exe`) 編譯包裝腳本，會自動偵測並嵌入同名 `.ico`。
 - **`svg2ico.cs`**：將 `.svg` 批次轉為多尺寸 Windows `.ico`（16～256 px）。
-- **`launcher.cs`**：無黑窗開機啟動器，自動偵測 Scoop 路徑並掛載 `rclone`。
+- **`ahk2exe.cs`**：獨立建置工具，自動偵測 AutoHotkey v2 並透過 Win32 Resource API 將 `.ahk` 腳本打包為單檔 `.exe`（免安裝官方 Ahk2Exe）。
+- **`launcher.ahk`**：無黑窗開機啟動腳本（`install-tools.ps1` 會透過 `ahk2exe.cs` 打包為單檔 `launcher.exe` 並註冊開機排程），自動偵測 Scoop 路徑並掛載 `rclone`。
 - **`ffmpeg.cs`**：借用 Scoop 底下 `kdenlive` 內附 `ffmpeg.exe` 的 shim。
 - **`install-tools.ps1`**：個人用一鍵編譯、產生圖示、部署各工具（含 `rc` 腳本、`rc.exe`／`ffmpeg.exe` shim 與外部 `codex-proxy`）並註冊開機排程 `Rclone-Startup` 的腳本。
 - **`shell-env.ps1` / `windows-optimize*.ps1`**：終端環境（PowerShell／Git Bash 設定與 venv 自動啟動等）與系統最佳化腳本（`windows-optimize.ps1` 為免管理員使用者設定、`windows-optimize-admin.ps1` 為需提權系統最佳化）。

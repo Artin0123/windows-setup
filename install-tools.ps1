@@ -6,7 +6,7 @@
 #
 # 流程：
 #   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd 編譯成 exe
-#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、agy-switch、rc 含執行期檔案）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
+#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.ahk 編譯為 launcher.exe 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、agy-switch、rc 含執行期檔案）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
 #   3. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
 #
 # 選用環境變數：
@@ -110,13 +110,11 @@ function Invoke-InstallTools {
         & $svg2icoExe $repoDir | Out-Host
         if ($LASTEXITCODE -ne 0) { Write-Host '  [警告] svg2ico 執行異常，部分圖示可能未更新' -ForegroundColor Yellow }
 
-        # launcher 必須用 winexe，否則開機會閃出黑色主控台視窗（csc-build 只會對含 WinForms 的原始碼自動判斷 winexe）
         $targets = @(
             @{ Cs = @('rclone-operator\rclone-operator.cs', 'rclone-operator\rclone-core.cs', 'rclone-operator\rclone-native.cs'); Target = ''; Exes = @('rclone-transfer.exe', 'rclone-delete.exe'); Dest = (Join-Path $portableDir 'rclone-operator'); CopyPy = $false },
             @{ Cs = @('media-downloader\media-downloader.cs'); Target = '';       Exes = @('media-downloader.exe');                   Dest = (Join-Path $portableDir 'media-downloader'); CopyPy = $true },
             @{ Cs = @('viewexif\viewexif.cs');                 Target = '';       Exes = @('viewexif.exe');                           Dest = (Join-Path $portableDir 'viewexif');         CopyPy = $true },
             @{ Cs = @('agy-switch\agy-switch.cs');             Target = '';       Exes = @('agy-switch.exe');                         Dest = (Join-Path $portableDir 'agy-switch');       CopyPy = $true },
-            @{ Cs = @('launcher.cs');                          Target = 'winexe'; Exes = @('launcher.exe');                           Dest = $portableDir;                              CopyPy = $false },
             @{ Cs = @('ffmpeg.cs');                            Target = 'exe';    Exes = @('ffmpeg.exe');                             Dest = $shimsDir;                                 CopyPy = $false },
             @{ Cs = @('rc\rc.cs');                             Target = 'exe';    Exes = @('rc.exe');                                 Dest = $shimsDir;                                 CopyPy = $false }
         )
@@ -145,6 +143,28 @@ function Invoke-InstallTools {
                     Copy-Item $ico.FullName (Join-Path $t.Dest $ico.Name) -Force
                 }
                 Write-Host "  [OK] $($t.Dest)（已同步 $($pyFiles.Count) 個 .py、$($icoFiles.Count) 個 .ico 檔）" -ForegroundColor Green
+            }
+        }
+
+        # 透過獨立建置工具 ahk2exe.cs 將 launcher.ahk 打包為單檔 launcher.exe
+        $launcherSrc = Join-Path $repoDir 'launcher.ahk'
+        $ahk2exeCs   = Join-Path $repoDir 'ahk2exe.cs'
+        if ((Test-Path $launcherSrc) -and (Test-Path $ahk2exeCs)) {
+            Write-Host '-> ahk2exe.cs + launcher.ahk（打包為 launcher.exe）' -ForegroundColor Yellow
+            & $cscBuild /nopause exe $ahk2exeCs | Out-Host
+            $ahk2exeExe = Join-Path $repoDir 'ahk2exe.exe'
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ahk2exeExe)) {
+                Write-Host '  [失敗] 編譯 ahk2exe.cs 失敗，略過打包 launcher.exe' -ForegroundColor Red
+            } else {
+                $launcherOut = Join-Path $buildDir 'launcher.exe'
+                & $ahk2exeExe $launcherSrc $launcherOut | Out-Host
+                if ($LASTEXITCODE -eq 0) {
+                    Move-Exes -Exes @('launcher.exe') -SrcDir $buildDir -DestDir $portableDir
+                } elseif ($LASTEXITCODE -eq 2) {
+                    Write-Host '  [略過] 找不到 AutoHotkey v2（AutoHotkey64.exe），略過編譯 launcher.exe' -ForegroundColor Yellow
+                } else {
+                    Write-Host "  [失敗] 打包 launcher.exe 失敗（exit $LASTEXITCODE）" -ForegroundColor Red
+                }
             }
         }
 
@@ -203,7 +223,7 @@ function Invoke-InstallTools {
                 Write-Host "  [失敗] 註冊排程：$($_.Exception.Message)" -ForegroundColor Red
             }
         } else {
-            Write-Host "  [略過] 找不到 $launcher，未註冊排程" -ForegroundColor Yellow
+            Write-Host "  [略過] 找不到 $launcher，未註冊排程（若尚未安裝 AutoHotkey v2，安裝後再重新執行即可）" -ForegroundColor Yellow
         }
     }
 
