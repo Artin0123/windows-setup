@@ -17,6 +17,7 @@
 | `rclone-operator/`  | Rclone 傳輸與刪除操作介面          | `rclone`                                    | 編譯後產出 `rclone-transfer.exe`、`rclone-delete.exe`             |
 | `rc/`               | AI 自動生成 Git Commit CLI         | `python`、`git`                             | 指令：`rc`（提交）、`rc u`（復原）、`rc web`（設定頁）、`rc -h`   |
 | `agy-switch/`       | Antigravity (`agy`) 帳號切換器 GUI | `python`                                    | 免 venv、支援瀏覽器 OAuth（PKCE）、檔案匯入與 5h／7d 雙池額度查詢 |
+| `scroll-fix/`       | 滑鼠滾輪防回彈托盤工具             | `AutoHotkey v2`                             | 雙擊 `scroll-fix.ahk` 手動啟動；設定檔 `.ini` 與可選日誌 `.log` 存放於同目錄 |
 
 ### 建置與系統腳本
 

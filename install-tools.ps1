@@ -6,7 +6,7 @@
 #
 # 流程：
 #   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd 編譯成 exe
-#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.ahk 編譯為 launcher.exe 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、agy-switch、rc 含執行期檔案）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
+#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.ahk 編譯為 launcher.exe 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、agy-switch、rc、scroll-fix 含執行期檔案）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
 #   3. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
 #
 # 選用環境變數：
@@ -186,6 +186,18 @@ function Invoke-InstallTools {
                 }
             }
             Write-Host "  [OK] $rcDest" -ForegroundColor Green
+        }
+
+        # 部署 scroll-fix（AutoHotkey v2 滑鼠滾輪防回彈腳本，手動開啟、不註冊排程；僅同步 .ahk 保留使用者 .ini/.log）
+        $sfSrc  = Join-Path $repoDir 'scroll-fix'
+        $sfDest = Join-Path $portableDir 'scroll-fix'
+        if (Test-Path $sfSrc) {
+            Write-Host '-> scroll-fix（同步 AHK v2 腳本）' -ForegroundColor Yellow
+            New-Item -ItemType Directory -Path $sfDest -Force | Out-Null
+            Get-ChildItem $sfSrc -Filter '*.ahk' -File | ForEach-Object {
+                Copy-Item $_.FullName (Join-Path $sfDest $_.Name) -Force
+            }
+            Write-Host "  [OK] $sfDest" -ForegroundColor Green
         }
     }
 
