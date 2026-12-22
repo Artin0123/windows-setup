@@ -429,13 +429,14 @@ if (-not $__isHeadless) {
         if ($line.StartsWith(" ")) { return $false }
         return $true
     }
-    # 補全提示改用 ANSI Dim（2m）避開預設 256 色 238 在 Zed 深色主題下幾乎隱形的問題，
-    # 並將 Parameter 改為 Gray（37m）讓深／淺色主題下「已輸入（含參數）vs 補全提示」皆清晰區分；
+    # 補全提示改用 256 色中性灰 244（#808080）：避開預設 238（#444444）在 Zed 深色主題下幾乎隱形，
+    # 也避開 ANSI Dim（2m）在 Win10 舊版 ConPTY（如 Cursor/VS Code 預設）被剝除退回亮白的問題，深淺主題皆穩定辨識；
+    # 並將 Parameter 改為 Gray（37m）讓「已輸入（含參數）vs 補全提示」皆清晰區分；
     # 獨立 try/catch 避免全新 Windows 的 PS 5.1（舊版 PSReadLine 2.0 無 InlinePrediction）報錯並連累歷史設定。
     try {
         Set-PSReadLineOption -Colors @{
             Parameter        = 'Gray'
-            InlinePrediction = "$([char]27)[2m"
+            InlinePrediction = "$([char]27)[38;5;244m"
         }
     } catch { }
 }
