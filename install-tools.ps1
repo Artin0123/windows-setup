@@ -8,11 +8,13 @@
 #   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd 編譯成 exe
 #   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.ahk 編譯為 launcher.exe 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、agy-switch、rc、scroll-fix 含執行期檔案）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
 #   3. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
+#   4. 委派外部專案 Artin0123/airasr 的 client/build.ps1 編譯安裝到 %USERPROFILE%\uwu\portable-tools\airasr
 #
 # 選用環境變數：
-#   INSTALL_STEPS   只跑部分步驟，逗號分隔：build,codex-proxy,task（預設全部）
+#   INSTALL_STEPS   只跑部分步驟，逗號分隔：build,codex-proxy,airasr,task（預設全部）
 #   INSTALL_BRANCH  windows-setup 分支名稱（預設 main）
 #   CODEX_BRANCH    key-dove 分支名稱（預設 master）
+#   AIRASR_BRANCH   airasr 分支名稱（預設 master）
 
 function Invoke-InstallTools {
     $prevProgress = $ProgressPreference
@@ -26,7 +28,7 @@ function Invoke-InstallTools {
     $branch    = $branchRaw
     $baseUrl   = "https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/$branch"
     $stepsRaw  = if ($env:INSTALL_STEPS) { $env:INSTALL_STEPS } elseif ($env:SETUP_STEPS) { $env:SETUP_STEPS } else { '' }
-    $steps     = if ($stepsRaw) { $stepsRaw -split '[,\s]+' | Where-Object { $_ } } else { @('build', 'codex-proxy', 'task') }
+    $steps     = if ($stepsRaw) { $stepsRaw -split '[,\s]+' | Where-Object { $_ } } else { @('build', 'codex-proxy', 'airasr', 'task') }
 
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
@@ -84,7 +86,7 @@ function Invoke-InstallTools {
 
     # ---------------------------------------------------------------- 1 + 2. 編譯並搬移
     if ($steps -contains 'build') {
-        Write-Host '=== [1/3] 下載原始碼、生成圖示並編譯搬移 ===' -ForegroundColor Cyan
+        Write-Host '=== [1/4] 下載原始碼、生成圖示並編譯搬移 ===' -ForegroundColor Cyan
 
         $repoZip     = Join-Path $work 'windows-setup.zip'
         $repoExtract = Join-Path $work 'windows-setup-extract'
@@ -203,7 +205,7 @@ function Invoke-InstallTools {
 
     # ---------------------------------------------------------------- codex-proxy（外部專案：Artin0123/key-dove）
     if ($steps -contains 'codex-proxy') {
-        Write-Host '=== [2/3] codex-proxy ===' -ForegroundColor Cyan
+        Write-Host '=== [2/4] codex-proxy ===' -ForegroundColor Cyan
         New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
         Push-Location $portableDir
         try {
@@ -218,9 +220,26 @@ function Invoke-InstallTools {
         }
     }
 
+    # ---------------------------------------------------------------- airasr（外部專案：Artin0123/airasr）
+    if ($steps -contains 'airasr') {
+        Write-Host '=== [3/4] airasr ===' -ForegroundColor Cyan
+        New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
+        Push-Location $portableDir
+        try {
+            $airasrBranch = if ($env:AIRASR_BRANCH) { $env:AIRASR_BRANCH } else { 'master' }
+            $airasrUrl    = "https://raw.githubusercontent.com/Artin0123/airasr/refs/heads/$airasrBranch/client/build.ps1"
+            Write-Host "-> Artin0123/airasr ($airasrBranch)" -ForegroundColor Yellow
+            Invoke-Expression (Invoke-WebRequest -Uri $airasrUrl -UseBasicParsing).Content
+        } catch {
+            Write-Host "  [略過] airasr 安裝失敗：$($_.Exception.Message)" -ForegroundColor Yellow
+        } finally {
+            Pop-Location
+        }
+    }
+
     # ---------------------------------------------------------------- launcher 開機排程
     if ($steps -contains 'task') {
-        Write-Host '=== [3/3] launcher 開機排程 ===' -ForegroundColor Cyan
+        Write-Host '=== [4/4] launcher 開機排程 ===' -ForegroundColor Cyan
         $launcher = Join-Path $portableDir 'launcher.exe'
         if (Test-Path $launcher) {
             try {

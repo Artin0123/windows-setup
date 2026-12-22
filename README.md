@@ -26,7 +26,7 @@
 - **`ahk2exe.cs`**：獨立建置工具，自動偵測 AutoHotkey v2 並透過 Win32 Resource API 將 `.ahk` 腳本打包為單檔 `.exe`（免安裝官方 Ahk2Exe）。
 - **`launcher.ahk`**：無黑窗開機啟動腳本（`install-tools.ps1` 會透過 `ahk2exe.cs` 打包為單檔 `launcher.exe` 並註冊開機排程），自動偵測 Scoop 路徑並掛載 `rclone`。
 - **`ffmpeg.cs`**：借用 Scoop 底下 `kdenlive` 內附 `ffmpeg.exe` 的 shim。
-- **`install-tools.ps1`**：個人用一鍵編譯、產生圖示、部署各工具（含 `rc` 腳本、`rc.exe`／`ffmpeg.exe` shim 與外部 `codex-proxy`）並註冊開機排程 `Rclone-Startup` 的腳本。
+- **`install-tools.ps1`**：個人用一鍵編譯、產生圖示、部署各工具（含 `rc` 腳本、`rc.exe`／`ffmpeg.exe` shim 與外部 `codex-proxy`、`airasr`）並註冊開機排程 `Rclone-Startup` 的腳本。
 - **`shell-env.ps1` / `windows-optimize*.ps1`**：終端環境（PowerShell／Git Bash 設定與 venv 自動啟動等）與系統最佳化腳本（`windows-optimize.ps1` 為免管理員使用者設定、`windows-optimize-admin.ps1` 為需提權系統最佳化）。
 
 ---
