@@ -439,8 +439,8 @@ namespace UsnFind
             Controls.Add(pageHost);
             Controls.Add(_tabBar);
 
-            // 每 2.5 秒輪詢免權限 USN（在百萬筆大目錄下大幅降低閒置 GC 與 CPU 負載）
-            _usnTimer = new System.Windows.Forms.Timer { Interval = 2500 };
+            // 每 5 秒輪詢免權限 USN（兼顧即時性，並大幅降低百萬筆目錄閒置時的重排與 GC 負擔）
+            _usnTimer = new System.Windows.Forms.Timer { Interval = 5000 };
             _usnTimer.Tick += delegate { TriggerUsnPollAsync(); };
 
             RefreshPathListBoxes();

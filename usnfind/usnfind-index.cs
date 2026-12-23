@@ -1298,6 +1298,46 @@ namespace UsnFind
                     return new int[0];
             }
 
+            // 針對部分路徑詞（例如 "coding\usnfind" 或 "Downloads\"），同樣先用最後一個 '\' 之前的片段預篩資料夾表，
+            // 避免對全盤百萬檔案拼接完整路徑字串
+            if (pathContains != null && snap.Folders != null)
+            {
+                for (int p = 0; p < pathContains.Count; p++)
+                {
+                    string pc = pathContains[p];
+                    int lastSlash = pc.LastIndexOf('\\');
+                    string dirFragment = (lastSlash > 0) ? pc.Substring(0, lastSlash) : "";
+                    if (dirFragment.Length == 0) continue;
+
+                    HashSet<VolumeFileKey> matchedByFrag = new HashSet<VolumeFileKey>();
+                    if (allowedFolders != null)
+                    {
+                        foreach (VolumeFileKey fk in allowedFolders)
+                        {
+                            FolderNode fn;
+                            if (!snap.Folders.TryGetValue(fk, out fn)) continue;
+                            string fp = FolderNode.ResolvePath(snap.Folders, fn, 0, false, 0);
+                            if (fp.IndexOf(dirFragment, StringComparison.OrdinalIgnoreCase) >= 0)
+                                matchedByFrag.Add(fk);
+                        }
+                        allowedFolders = matchedByFrag;
+                    }
+                    else
+                    {
+                        foreach (KeyValuePair<VolumeFileKey, FolderNode> kv in snap.Folders)
+                        {
+                            string fp = FolderNode.ResolvePath(snap.Folders, kv.Value, 0, false, 0);
+                            if (fp.IndexOf(dirFragment, StringComparison.OrdinalIgnoreCase) >= 0)
+                                matchedByFrag.Add(kv.Key);
+                        }
+                        allowedFolders = matchedByFrag;
+                    }
+
+                    if (allowedFolders.Count == 0)
+                        return new int[0];
+                }
+            }
+
             // 若有過濾條件且該欄位的全量排序表尚未建立（例如剛從右鍵冷啟動），
             // 直接先過濾出命中項目再只排命中子集，省去對百萬筆無關資料做全量排序！
             bool hasFilter = (rawTokens.Count > 0);
