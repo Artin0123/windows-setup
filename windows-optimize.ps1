@@ -94,7 +94,7 @@ $steps = @(
                 'NoWorkingDirectory' = ''
             }
             & $setReg 'Software\Classes\Directory\Background\shell\CopyCurrentPath\command' @{
-                '' = 'powershell.exe -NoProfile -WindowStyle Hidden -Command "Set-Clipboard -Value ([char]34 + ''%V'' + [char]34)"'
+                '' = 'conhost.exe --headless powershell.exe -NoProfile -Command "Set-Clipboard -Value ([char]34 + ''%V'' + [char]34)"'
             }
 
             # 3. 開啟 PowerShell：資料夾空白處／資料夾／檔案常駐（套用系統多語言名稱），並於 HKCU 隱藏原廠 Shift 專用項

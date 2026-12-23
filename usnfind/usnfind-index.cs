@@ -355,6 +355,14 @@ namespace UsnFind
         private readonly object _pathSortLock = new object();
         public Dictionary<VolumeFileKey, FolderNode> Folders;
 
+        public bool HasCachedOrder(SortColumn col)
+        {
+            if (col == SortColumn.Name) return _orderByNameAsc != null;
+            if (col == SortColumn.Path) return _orderByPathAsc != null;
+            if (col == SortColumn.Size) return _orderBySizeDesc != null;
+            return _orderByDateDesc != null;
+        }
+
         public int[] GetOrderByDateDesc()
         {
             if (_orderByDateDesc != null) return _orderByDateDesc;
@@ -1151,48 +1159,64 @@ namespace UsnFind
                    (token.Length == 2 || token[2] == '\\' || token[2] == '/');
         }
 
+        private static void SortMatchedIndices(SearchSnapshot snap, List<int> matched, SortColumn sortCol, bool sortDesc)
+        {
+            int mCount = matched.Count;
+            if (mCount <= 1) return;
+            SearchItem[] items = snap.Items;
+            int[] arr = matched.ToArray();
+
+            if (sortCol == SortColumn.Date)
+            {
+                long[] keys = new long[mCount];
+                for (int i = 0; i < mCount; i++) keys[i] = sortDesc ? -items[arr[i]].LastWriteTicks : items[arr[i]].LastWriteTicks;
+                Array.Sort(keys, arr);
+            }
+            else if (sortCol == SortColumn.Size)
+            {
+                long[] keys = new long[mCount];
+                for (int i = 0; i < mCount; i++) keys[i] = sortDesc ? -items[arr[i]].Size : items[arr[i]].Size;
+                Array.Sort(keys, arr);
+            }
+            else if (sortCol == SortColumn.Path)
+            {
+                string[] keys = new string[mCount];
+                for (int i = 0; i < mCount; i++) keys[i] = snap.GetItemParentPath(items[arr[i]]);
+                Array.Sort(keys, arr, StringComparer.OrdinalIgnoreCase);
+                if (sortDesc) Array.Reverse(arr);
+            }
+            else
+            {
+                string[] keys = new string[mCount];
+                for (int i = 0; i < mCount; i++) keys[i] = items[arr[i]].Name;
+                Array.Sort(keys, arr, StringComparer.OrdinalIgnoreCase);
+                if (sortDesc) Array.Reverse(arr);
+            }
+
+            matched.Clear();
+            matched.AddRange(arr);
+        }
+
         public static int[] Query(SearchSnapshot snap, string queryText, SortColumn sortCol, bool sortDesc, bool includeFolders)
         {
             if (snap == null || snap.Items == null || snap.Items.Length == 0)
                 return new int[0];
 
-            int[] order;
-            bool reverse;
-            if (sortCol == SortColumn.Name)
-            {
-                order = snap.GetOrderByNameAsc();
-                reverse = sortDesc;
-            }
-            else if (sortCol == SortColumn.Path)
-            {
-                order = snap.GetOrderByPathAsc();
-                reverse = sortDesc;
-            }
-            else if (sortCol == SortColumn.Size)
-            {
-                order = snap.GetOrderBySizeDesc();
-                reverse = !sortDesc;
-            }
-            else
-            {
-                order = snap.GetOrderByDateDesc();
-                reverse = !sortDesc;
-            }
-
             List<string> rawTokens = ParseTokens(queryText);
 
             if (rawTokens.Count == 0 && includeFolders)
             {
-                if (!reverse) return order;
-                int[] revAll = new int[order.Length];
-                for (int i = 0; i < order.Length; i++)
-                    revAll[i] = order[order.Length - 1 - i];
+                int[] fullOrder = GetOrderForColumn(snap, sortCol);
+                bool fullRev = IsReverseForColumn(sortCol, sortDesc);
+                if (!fullRev) return fullOrder;
+                int[] revAll = new int[fullOrder.Length];
+                for (int i = 0; i < fullOrder.Length; i++)
+                    revAll[i] = fullOrder[fullOrder.Length - 1 - i];
                 return revAll;
             }
 
             // 區分「完整磁碟路徑範圍詞」、「部分路徑詞（含 \ 或 :）」與「一般檔名關鍵字」
             List<string> scopePaths = null;
-            List<char> scopeDrives = null;
             List<string> pathContains = null;
             List<string> nameTokens = null;
 
@@ -1204,9 +1228,8 @@ namespace UsnFind
                     string norm = AppSettings.NormalizePath(tok.Replace('/', '\\'));
                     if (norm.Length >= 3)
                     {
-                        if (scopePaths == null) { scopePaths = new List<string>(); scopeDrives = new List<char>(); }
+                        if (scopePaths == null) scopePaths = new List<string>();
                         scopePaths.Add(norm);
-                        scopeDrives.Add(char.ToUpperInvariant(norm[0]));
                         continue;
                     }
                 }
@@ -1222,20 +1245,88 @@ namespace UsnFind
                 }
             }
 
-            bool needFullPath = (scopePaths != null || pathContains != null);
+            // 針對完整路徑範圍，先在「資料夾表」算好符合的 FolderKey 集合，完全避免對百萬檔案拼接完整路徑字串
+            HashSet<VolumeFileKey> allowedFolders = null;
+            List<string> exactFileScopes = null;
+            if (scopePaths != null && snap.Folders != null)
+            {
+                for (int s = 0; s < scopePaths.Count; s++)
+                {
+                    string sp = scopePaths[s];
+                    char spDrive = char.ToUpperInvariant(sp[0]);
+                    HashSet<VolumeFileKey> matchedForThis = new HashSet<VolumeFileKey>();
+                    foreach (KeyValuePair<VolumeFileKey, FolderNode> kv in snap.Folders)
+                    {
+                        if (kv.Key.Drive != spDrive) continue;
+                        string fp = FolderNode.ResolvePath(snap.Folders, kv.Value, 0, false, 0);
+                        if (AppSettings.IsSameOrChildPath(fp, sp))
+                            matchedForThis.Add(kv.Key);
+                    }
+
+                    if (matchedForThis.Count > 0)
+                    {
+                        if (allowedFolders == null) allowedFolders = matchedForThis;
+                        else allowedFolders.IntersectWith(matchedForThis);
+                    }
+                    else
+                    {
+                        // 可能是使用者直接貼上單一「檔案」的完整路徑：縮小到其父資料夾再做精確比對
+                        string parentDir = AppSettings.NormalizePath(Path.GetDirectoryName(sp));
+                        HashSet<VolumeFileKey> parentSet = new HashSet<VolumeFileKey>();
+                        if (parentDir.Length >= 3)
+                        {
+                            foreach (KeyValuePair<VolumeFileKey, FolderNode> kv in snap.Folders)
+                            {
+                                if (kv.Key.Drive != spDrive) continue;
+                                string fp = FolderNode.ResolvePath(snap.Folders, kv.Value, 0, false, 0);
+                                if (string.Equals(fp, parentDir, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    parentSet.Add(kv.Key);
+                                    break;
+                                }
+                            }
+                        }
+                        if (allowedFolders == null) allowedFolders = parentSet;
+                        else allowedFolders.IntersectWith(parentSet);
+
+                        if (exactFileScopes == null) exactFileScopes = new List<string>();
+                        exactFileScopes.Add(sp);
+                    }
+                }
+
+                if (allowedFolders != null && allowedFolders.Count == 0)
+                    return new int[0];
+            }
+
+            // 若有過濾條件且該欄位的全量排序表尚未建立（例如剛從右鍵冷啟動），
+            // 直接先過濾出命中項目再只排命中子集，省去對百萬筆無關資料做全量排序！
+            bool hasFilter = (rawTokens.Count > 0);
+            bool useFilterFirst = hasFilter && !snap.HasCachedOrder(sortCol);
+
+            int[] order = useFilterFirst ? null : GetOrderForColumn(snap, sortCol);
+            bool reverse = !useFilterFirst && IsReverseForColumn(sortCol, sortDesc);
+
             SearchItem[] items = snap.Items;
-            int initialCap = (rawTokens.Count == 0) ? Math.Max(16, snap.FileCount) : Math.Min(items.Length, 4096);
+            int count = useFilterFirst ? items.Length : order.Length;
+            int initialCap = (rawTokens.Count == 0) ? Math.Max(16, snap.FileCount) : Math.Min(count, 4096);
             List<int> matched = new List<int>(initialCap);
 
-            int count = order.Length;
             for (int step = 0; step < count; step++)
             {
-                int idx = reverse ? order[count - 1 - step] : order[step];
+                int idx = useFilterFirst ? step : (reverse ? order[count - 1 - step] : order[step]);
                 SearchItem it = items[idx];
 
                 if (!includeFolders && it.IsDirectory) continue;
 
-                // 先用低成本的檔名比對快速淘汰不符項目，再組完整路徑檢查範圍
+                // O(1) 雜湊查詢父資料夾是否在指定範圍內，零字串配置
+                if (allowedFolders != null)
+                {
+                    VolumeFileKey checkKey = it.IsDirectory
+                        ? new VolumeFileKey(it.Drive, it.FileId)
+                        : new VolumeFileKey(it.Drive, it.ParentFileId);
+                    if (!allowedFolders.Contains(checkKey)) continue;
+                }
+
                 if (nameTokens != null)
                 {
                     bool ok = true;
@@ -1250,31 +1341,21 @@ namespace UsnFind
                     if (!ok) continue;
                 }
 
-                if (needFullPath)
+                if (exactFileScopes != null || pathContains != null)
                 {
-                    if (scopeDrives != null)
-                    {
-                        bool driveOk = true;
-                        for (int s = 0; s < scopeDrives.Count; s++)
-                        {
-                            if (it.Drive != scopeDrives[s]) { driveOk = false; break; }
-                        }
-                        if (!driveOk) continue;
-                    }
-
                     string full = snap.GetItemFullPath(it);
-                    if (scopePaths != null)
+                    if (exactFileScopes != null)
                     {
-                        bool scopeOk = true;
-                        for (int s = 0; s < scopePaths.Count; s++)
+                        bool exactOk = true;
+                        for (int e = 0; e < exactFileScopes.Count; e++)
                         {
-                            if (!AppSettings.IsSameOrChildPath(full, scopePaths[s]))
+                            if (!string.Equals(full, exactFileScopes[e], StringComparison.OrdinalIgnoreCase))
                             {
-                                scopeOk = false;
+                                exactOk = false;
                                 break;
                             }
                         }
-                        if (!scopeOk) continue;
+                        if (!exactOk) continue;
                     }
 
                     if (pathContains != null)
@@ -1295,7 +1376,24 @@ namespace UsnFind
                 matched.Add(idx);
             }
 
+            if (useFilterFirst)
+                SortMatchedIndices(snap, matched, sortCol, sortDesc);
+
             return matched.ToArray();
+        }
+
+        private static int[] GetOrderForColumn(SearchSnapshot snap, SortColumn sortCol)
+        {
+            if (sortCol == SortColumn.Name) return snap.GetOrderByNameAsc();
+            if (sortCol == SortColumn.Path) return snap.GetOrderByPathAsc();
+            if (sortCol == SortColumn.Size) return snap.GetOrderBySizeDesc();
+            return snap.GetOrderByDateDesc();
+        }
+
+        private static bool IsReverseForColumn(SortColumn sortCol, bool sortDesc)
+        {
+            if (sortCol == SortColumn.Name || sortCol == SortColumn.Path) return sortDesc;
+            return !sortDesc;
         }
     }
 }
