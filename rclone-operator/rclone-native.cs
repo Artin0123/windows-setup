@@ -13,8 +13,10 @@ namespace RcloneOperator
     {
         private const int WM_SETREDRAW = 0x000B;
 
+        private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
+
         [DllImport("user32.dll")]
-        private static extern bool SetProcessDPIAware();
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
@@ -33,7 +35,7 @@ namespace RcloneOperator
 
         public static void EnableDpiAware()
         {
-            try { SetProcessDPIAware(); } catch { }
+            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
 
         public static void EnableDarkAppMode()
@@ -43,24 +45,15 @@ namespace RcloneOperator
 
         public static void ApplyDarkTitleBar(IntPtr hwnd)
         {
-            try
-            {
-                int dark = 1;
-                DwmSetWindowAttribute(hwnd, 20, ref dark, 4);
-                DwmSetWindowAttribute(hwnd, 19, ref dark, 4);
-                AllowDarkModeForWindow(hwnd, true);
-            }
-            catch { }
+            int dark = 1;
+            DwmSetWindowAttribute(hwnd, 20, ref dark, 4);
+            try { AllowDarkModeForWindow(hwnd, true); } catch { }
         }
 
         public static void ApplyDarkScrollbar(IntPtr hwnd)
         {
-            try
-            {
-                AllowDarkModeForWindow(hwnd, true);
-                SetWindowTheme(hwnd, "DarkMode_Explorer", null);
-            }
-            catch { }
+            try { AllowDarkModeForWindow(hwnd, true); } catch { }
+            SetWindowTheme(hwnd, "DarkMode_Explorer", null);
         }
 
         public static void SetRedraw(IntPtr hwnd, bool enable)

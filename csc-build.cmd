@@ -34,22 +34,10 @@ if "%~1"=="" (
   exit /b 1
 )
 
-rem --- Find csc.exe: Framework64 4.0, then Framework, then VS Roslyn ---
-set "CSC="
-if exist "%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-if not defined CSC if exist "%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
-
-if not defined CSC (
-  for %%R in (
-    "%ProgramFiles%\Microsoft Visual Studio\2022\*\MSBuild\Current\Bin\Roslyn\csc.exe"
-    "%ProgramFiles%\Microsoft Visual Studio\2019\*\MSBuild\Current\Bin\Roslyn\csc.exe"
-    "%ProgramFiles(x86)%\Microsoft Visual Studio\2019\*\MSBuild\Current\Bin\Roslyn\csc.exe"
-    "%ProgramFiles(x86)%\MSBuild\*\Bin\Roslyn\csc.exe"
-  ) do if not defined CSC if exist %%~R set "CSC=%%~R"
-)
-
-if not defined CSC (
-  echo [錯誤] 找不到 csc.exe。請確認已安裝 .NET Framework 4.x。
+rem --- Require 64-bit .NET Framework 4.x csc.exe ---
+set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if not exist "%CSC%" (
+  echo [錯誤] 找不到 64 位元 csc.exe：%CSC%
   if not defined NOPAUSE pause
   exit /b 1
 )
@@ -147,7 +135,7 @@ for /l %%i in (1,1,!NVAR!) do (
     findstr /m /c:"--make-ico" "%FIRST%" >nul 2>&1 && (
       set "TMPEXE=%TEMP%\csc_icogen_!RANDOM!.exe"
       set "TMPICO=%TEMP%\csc_icogen_!RANDOM!.ico"
-      "%CSC%" /nologo /utf8output /codepage:65001 /target:winexe /out:"!TMPEXE!" %REFS% !VD%%i! %CSC_EXTRA% %SOURCES% >nul 2>&1
+      "%CSC%" /nologo /utf8output /codepage:65001 /platform:x64 /target:winexe /out:"!TMPEXE!" %REFS% !VD%%i! %CSC_EXTRA% %SOURCES% >nul 2>&1
       if exist "!TMPEXE!" (
         start "" /wait "!TMPEXE!" --make-ico "!TMPICO!"
         del /q "!TMPEXE!" >nul 2>&1
@@ -165,7 +153,7 @@ for /l %%i in (1,1,!NVAR!) do (
   if defined VD%%i echo   define : !VD%%i!
   if defined CSC_EXTRA echo   extra  : %CSC_EXTRA%
   echo.
-  "%CSC%" /nologo /utf8output /codepage:65001 /optimize+ /target:%TARGET% /out:"!VO%%i!" !ICONOPT! %REFS% !VD%%i! %CSC_EXTRA% %SOURCES%
+  "%CSC%" /nologo /utf8output /codepage:65001 /platform:x64 /optimize+ /target:%TARGET% /out:"!VO%%i!" !ICONOPT! %REFS% !VD%%i! %CSC_EXTRA% %SOURCES%
   set "ERR=!ERRORLEVEL!"
   if defined TMPICO del /q "!TMPICO!" >nul 2>&1
   if not "!ERR!"=="0" (
