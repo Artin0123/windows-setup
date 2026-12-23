@@ -72,6 +72,7 @@ namespace UsnFind
         private readonly string _settingsPath;
         private readonly string _cachePath;
 
+        private readonly string _initialScope;
         private readonly AppSettings _settings;
         private readonly IndexStore _store = new IndexStore();
 
@@ -106,6 +107,7 @@ namespace UsnFind
 
         // 搜尋結果狀態
         private SearchSnapshot _activeSnapshot;
+        private bool _isPreviewSnapshot;
         private int[] _matchedIndices = new int[0];
         private int _searchGen;
         private SortColumn _displayedSortCol;
@@ -135,6 +137,7 @@ namespace UsnFind
             _cachePath = Path.Combine(_exeDir, "index.bin");
 
             _settings = AppSettings.Load(_settingsPath);
+            _initialScope = initialScope ?? "";
             _displayedSortCol = _settings.SortCol;
             _displayedSortDesc = _settings.SortDesc;
             _activeSnapshot = _store.GetSnapshot();
@@ -802,10 +805,50 @@ namespace UsnFind
             UpdateStatusLabel();
 
             string initialQuery = _txtSearch.Text;
+            string quickScope = _initialScope;
             ThreadPool.QueueUserWorkItem(delegate
             {
+                // 階段一（右鍵啟動特快車）：僅在目標資料夾確實位於已索引範圍且未被排除時，
+                // 先花幾毫秒直接掃描並顯示（上限 4,000 筆），避免閃現未索引資料夾又消失
+                if (quickScope.Length > 3 && IsPathWithinIndexScope(quickScope))
+                {
+                    SearchSnapshot previewSnap = NtfsEngine.QuickScanFolderPreview(
+                        quickScope,
+                        _settings.GetNormalizedExcludePaths(),
+                        4000);
+                    if (previewSnap != null && !_closing)
+                    {
+                        int[] previewRes = SearchEngine.Query(
+                            previewSnap,
+                            initialQuery,
+                            _settings.SortCol,
+                            _settings.SortDesc,
+                            _settings.ShowFolders);
+
+                        if (!_closing)
+                        {
+                            BeginInvoke(new Action(delegate
+                            {
+                                if (_closing) return;
+                                _activeSnapshot = previewSnap;
+                                _isPreviewSnapshot = true;
+                                if (string.Equals(_txtSearch.Text, initialQuery, StringComparison.Ordinal))
+                                {
+                                    _matchedIndices = previewRes;
+                                    _displayedSortCol = _settings.SortCol;
+                                    _displayedSortDesc = _settings.SortDesc;
+                                    _listView.VirtualListSize = previewRes.Length;
+                                    NativeUi.InvalidateListViewHeader(_listView.Handle);
+                                    _listView.Invalidate();
+                                    UpdateStatusLabel();
+                                }
+                            }));
+                        }
+                    }
+                }
+
+                // 階段二：背景靜默載入完整快取與 USN 追補，載完後無縫切換回完整索引
                 string fp = _settings.ComputeFingerprint();
-                // 載入快取時先不急著建快照與排序，先花 ~80ms 跑完 USN 追補，再一次性建快照與排序，避免重複做兩次
                 bool loaded = _store.TryLoadCache(_cachePath, fp, false);
                 if (loaded)
                 {
@@ -838,6 +881,7 @@ namespace UsnFind
                                 {
                                     if (_closing) return;
                                     _activeSnapshot = readySnap;
+                                    _isPreviewSnapshot = false;
                                     if (string.Equals(_txtSearch.Text, initialQuery, StringComparison.Ordinal))
                                     {
                                         _matchedIndices = firstResults;
@@ -966,6 +1010,7 @@ namespace UsnFind
                     BeginInvoke(new Action(delegate
                     {
                         _activeSnapshot = readySnap;
+                        _isPreviewSnapshot = false;
                         _btnRebuild.Enabled = true;
                         TriggerSearchAsync();
                         if (_settings.GetEffectiveIncludePaths().Count > 0)
@@ -1151,21 +1196,51 @@ namespace UsnFind
             return gb.ToString("0.00") + " GB";
         }
 
+        private bool IsPathWithinIndexScope(string path)
+        {
+            List<string> includes = _settings.GetEffectiveIncludePaths();
+            bool covered = false;
+            for (int i = 0; i < includes.Count; i++)
+            {
+                if (AppSettings.IsSameOrChildPath(path, includes[i]))
+                {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered) return false;
+
+            List<string> excludes = _settings.GetNormalizedExcludePaths();
+            for (int i = 0; i < excludes.Count; i++)
+            {
+                if (AppSettings.IsSameOrChildPath(path, excludes[i]))
+                    return false;
+            }
+            return true;
+        }
+
         private void UpdateStatusLabel()
         {
             SearchSnapshot snap = _activeSnapshot;
             int totalAll = (snap != null && snap.Items != null) ? snap.Items.Length : 0;
             int folderCount = snap != null ? snap.FolderCount : 0;
             int fileCount = snap != null ? snap.FileCount : 0;
-            string timeText = (snap != null && snap.LastIndexTimeTicks > 0)
+            string timeText = (!_isPreviewSnapshot && snap != null && snap.LastIndexTimeTicks > 0)
                 ? new DateTime(snap.LastIndexTimeTicks).ToString("MM-dd HH:mm")
                 : "";
 
             string timePart = timeText.Length > 0 ? ("更新於 " + timeText) : "";
 
-            _lblIndexStats.Text = totalAll > 0
-                ? string.Format("已索引 {0:N0} 項（檔案 {1:N0}、資料夾 {2:N0}）", totalAll, fileCount, folderCount)
-                : "已索引 0 項";
+            if (_isPreviewSnapshot)
+            {
+                _lblIndexStats.Text = "索引載入中...";
+            }
+            else
+            {
+                _lblIndexStats.Text = totalAll > 0
+                    ? string.Format("已索引 {0:N0} 項（檔案 {1:N0}、資料夾 {2:N0}）", totalAll, fileCount, folderCount)
+                    : "已索引 0 項";
+            }
             _lblSettingsTime.Text = timePart;
             _lblStatusRight.Text = timePart;
 

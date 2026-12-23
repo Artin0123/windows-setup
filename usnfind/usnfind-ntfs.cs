@@ -509,7 +509,109 @@ namespace UsnFind
         }
 
         /// <summary>
-        /// 動作 2：免權限 USN 增量追補（啟動追補與每秒即時輪詢共用同一函式）。
+        /// 右鍵指定單一資料夾啟動時的快速預覽掃描（上限 maxItems 筆），
+        /// 讓小資料夾（幾十～幾千檔）在幾毫秒內先瞬間顯示，不必傻等整份 100MB 全量快取載入完成。
+        /// 若超過上限則回傳 null，直接交由背景全量快取接手。
+        /// </summary>
+        public static SearchSnapshot QuickScanFolderPreview(string folderPath, List<string> normalizedExcludes, int maxItems)
+        {
+            string root = AppSettings.NormalizePath(folderPath);
+            if (root.Length <= 3 || !Directory.Exists(root)) return null;
+
+            char drive = char.ToUpperInvariant(root[0]);
+            ulong rootId;
+            long rootTicks;
+            if (!TryGetDirectoryFileId(root, out rootId, out rootTicks)) return null;
+
+            Dictionary<VolumeFileKey, FolderNode> folders = new Dictionary<VolumeFileKey, FolderNode>();
+            List<SearchItem> items = new List<SearchItem>(256);
+            Queue<ScanWorkItem> q = new Queue<ScanWorkItem>();
+
+            VolumeFileKey rk = new VolumeFileKey(drive, rootId);
+            FolderNode rootNode = new FolderNode
+            {
+                Key = rk,
+                ParentFileId = 0,
+                Name = root,
+                IsIncludeRoot = true,
+                LastWriteTicks = rootTicks,
+                CachedPath = root
+            };
+            folders[rk] = rootNode;
+            items.Add(new SearchItem
+            {
+                Drive = drive,
+                ParentFileId = 0,
+                FileId = rootId,
+                Name = root,
+                Size = -1,
+                LastWriteTicks = rootTicks,
+                IsDirectory = true
+            });
+            q.Enqueue(new ScanWorkItem { Drive = drive, FolderId = rootId, FullPath = root });
+
+            int fileCount = 0;
+            while (q.Count > 0)
+            {
+                ScanWorkItem cur = q.Dequeue();
+                List<FileRecord> flist;
+                List<FolderNode> slist;
+                if (!EnumerateDirectoryOnce(drive, cur.FolderId, cur.FullPath, normalizedExcludes, out flist, out slist))
+                    continue;
+
+                if (items.Count + flist.Count + slist.Count > maxItems)
+                    return null;
+
+                for (int i = 0; i < flist.Count; i++)
+                {
+                    FileRecord fr = flist[i];
+                    items.Add(new SearchItem
+                    {
+                        Drive = drive,
+                        ParentFileId = cur.FolderId,
+                        FileId = fr.FileId,
+                        Name = fr.Name,
+                        Size = fr.Size,
+                        LastWriteTicks = fr.LastWriteTicks,
+                        IsDirectory = false
+                    });
+                    fileCount++;
+                }
+
+                bool slash = cur.FullPath.EndsWith("\\");
+                for (int i = 0; i < slist.Count; i++)
+                {
+                    FolderNode sub = slist[i];
+                    if (folders.ContainsKey(sub.Key)) continue;
+                    string subPath = slash ? (cur.FullPath + sub.Name) : (cur.FullPath + "\\" + sub.Name);
+                    sub.CachedPath = subPath;
+                    folders[sub.Key] = sub;
+                    items.Add(new SearchItem
+                    {
+                        Drive = drive,
+                        ParentFileId = cur.FolderId,
+                        FileId = sub.Key.FileId,
+                        Name = sub.Name,
+                        Size = -1,
+                        LastWriteTicks = sub.LastWriteTicks,
+                        IsDirectory = true
+                    });
+                    q.Enqueue(new ScanWorkItem { Drive = drive, FolderId = sub.Key.FileId, FullPath = subPath });
+                }
+            }
+
+            return new SearchSnapshot
+            {
+                Items = items.ToArray(),
+                FolderCount = folders.Count,
+                FileCount = fileCount,
+                LastIndexTimeTicks = DateTime.Now.Ticks,
+                Folders = folders
+            };
+        }
+
+        /// <summary>
+        /// 動作 2：免權限 USN 增量追補（啟動追補與定時輪詢共用同一函式）。
         /// </summary>
         public static UsnSyncOutcome SyncAllVolumes(AppSettings settings, IndexStore store)
         {
