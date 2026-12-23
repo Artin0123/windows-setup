@@ -18,6 +18,7 @@
 | `rc/`               | AI 自動生成 Git Commit CLI         | `python`、`git`                             | 指令：`rc`（提交）、`rc u`（復原）、`rc web`（設定頁）、`rc -h`   |
 | `agy-switch/`       | Antigravity (`agy`) 帳號切換器 GUI | `python`                                    | 免 venv、支援瀏覽器 OAuth（PKCE）、檔案匯入與 5h／7d 雙池額度查詢 |
 | `scroll-fix/`       | 滑鼠滾輪防回彈托盤工具             | `AutoHotkey v2`                             | 雙擊 `scroll-fix.ahk` 手動啟動；設定檔 `.ini` 與可選日誌 `.log` 存放於同目錄 |
+| `usnfind/`          | 免提權 NTFS 即時檔案搜尋工具       | 無（純 `.NET Framework 4.x` 原生執行檔）    | `FileIdBothDirectoryInfo` 全量掃描 ＋ 免權限 USN 追補；支援檔案總管右鍵選單與 `"路徑" 關鍵字` 搜尋 |
 
 ### 建置與系統腳本
 
@@ -42,5 +43,6 @@
    - **media-downloader**：`csc-build.cmd media-downloader\media-downloader.cs`（與 `media-downloader\*.py` 放一起）
    - **viewexif**：`csc-build.cmd viewexif\viewexif.cs`（與 `viewexif\*.py` 放一起）
    - **rclone-operator**：`csc-build.cmd rclone-operator\rclone-operator.cs rclone-operator\rclone-core.cs rclone-operator\rclone-native.cs`
+   - **usnfind**：`csc-build.cmd usnfind\usnfind.cs usnfind\usnfind-index.cs usnfind\usnfind-ntfs.cs usnfind\usnfind-native.cs`
    - **agy-switch**：`csc-build.cmd agy-switch\agy-switch.cs`（與 `agy-switch\*.py` 放一起）
    - **rc**：`csc-build.cmd exe rc\rc.cs` 編譯出 `rc.exe` 轉發 shim（預設轉發到 `%USERPROFILE%\uwu\portable-tools\rc\rc.py`，`install-tools.ps1` 會將其放入 `<scoop>\shims` 並同步 `rc\rc.py` 與 `rc\web\`；若要單獨放到其他路徑，可透過 `RC_SCRIPT` 環境變數指定 `rc.py` 路徑或直接以 `python rc\rc.py` 執行）

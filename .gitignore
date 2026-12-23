@@ -1,6 +1,7 @@
 *.exe
 *.ini
 *.ico
+*.bin
 config.json
 agy-switch/accounts.json
 agy-switch/accounts.json.tmp

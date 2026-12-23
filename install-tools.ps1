@@ -6,7 +6,7 @@
 #
 # 流程：
 #   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd 編譯成 exe
-#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.ahk 編譯為 launcher.exe 並註冊開機排程，及 rclone-operator、media-downloader、viewexif、agy-switch、rc、scroll-fix 含執行期檔案）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
+#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.ahk 編譯為 launcher.exe 並註冊開機排程，及 rclone-operator、usnfind、media-downloader、viewexif、agy-switch、rc、scroll-fix 含執行期檔案）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
 #   3. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
 #   4. 委派外部專案 Artin0123/airasr 的 client/build.ps1 編譯安裝到 %USERPROFILE%\uwu\portable-tools\airasr
 #
@@ -114,6 +114,7 @@ function Invoke-InstallTools {
 
         $targets = @(
             @{ Cs = @('rclone-operator\rclone-operator.cs', 'rclone-operator\rclone-core.cs', 'rclone-operator\rclone-native.cs'); Target = ''; Exes = @('rclone-transfer.exe', 'rclone-delete.exe'); Dest = (Join-Path $portableDir 'rclone-operator'); CopyPy = $false },
+            @{ Cs = @('usnfind\usnfind.cs', 'usnfind\usnfind-index.cs', 'usnfind\usnfind-ntfs.cs', 'usnfind\usnfind-native.cs'); Target = ''; Exes = @('usnfind.exe'); Dest = (Join-Path $portableDir 'usnfind'); CopyPy = $false },
             @{ Cs = @('media-downloader\media-downloader.cs'); Target = '';       Exes = @('media-downloader.exe');                   Dest = (Join-Path $portableDir 'media-downloader'); CopyPy = $true },
             @{ Cs = @('viewexif\viewexif.cs');                 Target = '';       Exes = @('viewexif.exe');                           Dest = (Join-Path $portableDir 'viewexif');         CopyPy = $true },
             @{ Cs = @('agy-switch\agy-switch.cs');             Target = '';       Exes = @('agy-switch.exe');                         Dest = (Join-Path $portableDir 'agy-switch');       CopyPy = $true },
