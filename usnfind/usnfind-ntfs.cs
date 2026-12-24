@@ -509,14 +509,12 @@ namespace UsnFind
         }
 
         /// <summary>
-        /// 右鍵指定單一資料夾啟動時的快速預覽掃描（上限 maxItems 筆），
-        /// 讓小資料夾（幾十～幾千檔）在幾毫秒內先瞬間顯示，不必傻等整份 100MB 全量快取載入完成。
-        /// 若超過上限則回傳 null，直接交由背景全量快取接手。
+        /// 對指定路徑做快速預覽掃描（可由 isCancelled 隨時中止）。
         /// </summary>
-        public static SearchSnapshot QuickScanFolderPreview(string folderPath, List<string> normalizedExcludes, int maxItems)
+        public static SearchSnapshot QuickScanFolderPreview(string folderPath, List<string> normalizedExcludes, Func<bool> isCancelled)
         {
             string root = AppSettings.NormalizePath(folderPath);
-            if (root.Length <= 3 || !Directory.Exists(root)) return null;
+            if (root.Length < 3 || !Directory.Exists(root)) return null;
 
             char drive = char.ToUpperInvariant(root[0]);
             ulong rootId;
@@ -553,14 +551,13 @@ namespace UsnFind
             int fileCount = 0;
             while (q.Count > 0)
             {
+                if (isCancelled != null && isCancelled()) return null;
+
                 ScanWorkItem cur = q.Dequeue();
                 List<FileRecord> flist;
                 List<FolderNode> slist;
                 if (!EnumerateDirectoryOnce(drive, cur.FolderId, cur.FullPath, normalizedExcludes, out flist, out slist))
                     continue;
-
-                if (items.Count + flist.Count + slist.Count > maxItems)
-                    return null;
 
                 for (int i = 0; i < flist.Count; i++)
                 {
@@ -599,6 +596,8 @@ namespace UsnFind
                     q.Enqueue(new ScanWorkItem { Drive = drive, FolderId = sub.Key.FileId, FullPath = subPath });
                 }
             }
+
+            if (isCancelled != null && isCancelled()) return null;
 
             return new SearchSnapshot
             {

@@ -152,7 +152,7 @@ namespace UsnFind
             KeyPreview = true;
             try { Icon = Icon.ExtractAssociatedIcon(_exePath); } catch { }
 
-            // 固定尺寸分頁列（純原生 Panel + Label，零自繪、切換絕不縮放）
+            // 固定尺寸分頁列
             _tabBar = new Panel
             {
                 Dock = DockStyle.Top,
@@ -204,7 +204,8 @@ namespace UsnFind
                 BorderStyle = BorderStyle.None,
                 BackColor = CInput,
                 ForeColor = CText,
-                Font = Font
+                Font = Font,
+                TabIndex = 0
             };
             if (!string.IsNullOrEmpty(initialScope))
             {
@@ -337,7 +338,7 @@ namespace UsnFind
                 BuildPathListSection("排除的路徑", out _lstExclude, OnAddExcludePath, OnRemoveExcludePath),
                 0, 1);
 
-            // 檔案總管右鍵選單與資料夾顯示開關（使用原生 CheckBox 保留白色文字）
+            // 右鍵選單與資料夾顯示開關
             FlowLayoutPanel shellFlow = new FlowLayoutPanel
             {
                 Dock = DockStyle.Top,
@@ -373,7 +374,6 @@ namespace UsnFind
                 if (_syncingUi) return;
                 _settings.ShowFolders = _chkShowFolders.Checked;
                 _settings.Save(_settingsPath);
-                // 資料夾節點原本就在記憶體裡維護（供路徑拼接與 USN 對照），切換開關完全零重掃、瞬間生效
                 TriggerSearchAsync();
             };
 
@@ -442,14 +442,16 @@ namespace UsnFind
             Controls.Add(pageHost);
             Controls.Add(_tabBar);
 
-            // 每 5 秒輪詢免權限 USN（兼顧即時性，並大幅降低百萬筆目錄閒置時的重排與 GC 負擔）
+            // 每 5 秒輪詢免權限 USN
             _usnTimer = new System.Windows.Forms.Timer { Interval = 5000 };
             _usnTimer.Tick += delegate { TriggerUsnPollAsync(); };
 
             RefreshPathListBoxes();
             RefreshContextMenuCheckboxFromRegistry();
 
+            ActiveControl = _txtSearch;
             Load += OnFormLoad;
+            Shown += OnFormShown;
             FormClosing += OnFormClosing;
             KeyDown += OnFormKeyDown;
         }
@@ -729,7 +731,6 @@ namespace UsnFind
                 _settings.SortCol = clicked;
                 _settings.SortDesc = (clicked == SortColumn.Date || clicked == SortColumn.Size);
             }
-            // 每次開啟固定預設名稱排序，不再寫回上次排序欄位（避免下次啟動卡在路徑排序）
             _lblStatusLeft.Text = string.Format("{0:N0} 項　排序中...", _matchedIndices != null ? _matchedIndices.Length : 0);
             TriggerSearchAsync();
         }
@@ -787,12 +788,17 @@ namespace UsnFind
         // ------------------------------------------------------------------
         //  視窗啟動與關閉生命週期
         // ------------------------------------------------------------------
-        private void OnFormLoad(object sender, EventArgs e)
+        private void OnFormShown(object sender, EventArgs e)
         {
-            FitPathColumnWidthInitial();
+            Activate();
             _txtSearch.Focus();
             _txtSearch.SelectionStart = _txtSearch.TextLength;
             _txtSearch.SelectionLength = 0;
+        }
+
+        private void OnFormLoad(object sender, EventArgs e)
+        {
+            FitPathColumnWidthInitial();
 
             if (_settings.GetEffectiveIncludePaths().Count == 0)
             {
@@ -806,48 +812,53 @@ namespace UsnFind
 
             string initialQuery = _txtSearch.Text;
             string quickScope = _initialScope;
-            ThreadPool.QueueUserWorkItem(delegate
+            int fullReady = 0;
+
+            // 階段一（路徑快速預覽）與階段二（全量快取＋USN）平行起跑，先完成者先呈現
+            if (quickScope.Length >= 3 && IsPathWithinIndexScope(quickScope))
             {
-                // 階段一（右鍵啟動特快車）：僅在目標資料夾確實位於已索引範圍且未被排除時，
-                // 先花幾毫秒直接掃描並顯示（上限 4,000 筆），避免閃現未索引資料夾又消失
-                if (quickScope.Length > 3 && IsPathWithinIndexScope(quickScope))
+                ThreadPool.QueueUserWorkItem(delegate
                 {
                     SearchSnapshot previewSnap = NtfsEngine.QuickScanFolderPreview(
                         quickScope,
                         _settings.GetNormalizedExcludePaths(),
-                        4000);
-                    if (previewSnap != null && !_closing)
+                        delegate { return _closing || Thread.VolatileRead(ref fullReady) != 0; });
+
+                    if (previewSnap == null || _closing || Thread.VolatileRead(ref fullReady) != 0)
+                        return;
+
+                    int[] previewRes = SearchEngine.Query(
+                        previewSnap,
+                        initialQuery,
+                        _settings.SortCol,
+                        _settings.SortDesc,
+                        _settings.ShowFolders);
+
+                    if (_closing || Thread.VolatileRead(ref fullReady) != 0)
+                        return;
+
+                    BeginInvoke(new Action(delegate
                     {
-                        int[] previewRes = SearchEngine.Query(
-                            previewSnap,
-                            initialQuery,
-                            _settings.SortCol,
-                            _settings.SortDesc,
-                            _settings.ShowFolders);
-
-                        if (!_closing)
+                        if (_closing || Thread.VolatileRead(ref fullReady) != 0) return;
+                        _activeSnapshot = previewSnap;
+                        _isPreviewSnapshot = true;
+                        if (string.Equals(_txtSearch.Text, initialQuery, StringComparison.Ordinal))
                         {
-                            BeginInvoke(new Action(delegate
-                            {
-                                if (_closing) return;
-                                _activeSnapshot = previewSnap;
-                                _isPreviewSnapshot = true;
-                                if (string.Equals(_txtSearch.Text, initialQuery, StringComparison.Ordinal))
-                                {
-                                    _matchedIndices = previewRes;
-                                    _displayedSortCol = _settings.SortCol;
-                                    _displayedSortDesc = _settings.SortDesc;
-                                    _listView.VirtualListSize = previewRes.Length;
-                                    NativeUi.InvalidateListViewHeader(_listView.Handle);
-                                    _listView.Invalidate();
-                                    UpdateStatusLabel();
-                                }
-                            }));
+                            _matchedIndices = previewRes;
+                            _displayedSortCol = _settings.SortCol;
+                            _displayedSortDesc = _settings.SortDesc;
+                            _listView.VirtualListSize = previewRes.Length;
+                            NativeUi.InvalidateListViewHeader(_listView.Handle);
+                            _listView.Invalidate();
+                            UpdateStatusLabel();
                         }
-                    }
-                }
+                    }));
+                });
+            }
 
-                // 階段二：背景靜默載入完整快取與 USN 追補，載完後無縫切換回完整索引
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                // 階段二：背景載入完整快取與 USN 追補，完成後立即標記 fullReady 並無縫接手
                 string fp = _settings.ComputeFingerprint();
                 bool loaded = _store.TryLoadCache(_cachePath, fp, false);
                 if (loaded)
@@ -855,11 +866,11 @@ namespace UsnFind
                     UsnSyncOutcome syncRes = NtfsEngine.SyncAllVolumes(_settings, _store);
                     if (syncRes == UsnSyncOutcome.NeedsFullRescan)
                     {
+                        Interlocked.Exchange(ref fullReady, 1);
                         RunFullScanCore();
                     }
                     else
                     {
-                        // 若 USN 沒有變動（沒呼叫過 CommitSnapshot），這裡才統一建一次快照（保留原本的更新時間）
                         if (syncRes != UsnSyncOutcome.Updated)
                             _store.EnsureSnapshot();
 
@@ -867,13 +878,14 @@ namespace UsnFind
                         if (!_closing)
                         {
                             SearchSnapshot readySnap = _store.GetSnapshot();
-                            // 直接在背景執行緒先算出第一次顯示結果（只排當前預設欄），算完直接交給 UI 呈現
                             int[] firstResults = SearchEngine.Query(
                                 readySnap,
                                 initialQuery,
                                 _settings.SortCol,
                                 _settings.SortDesc,
                                 _settings.ShowFolders);
+
+                            Interlocked.Exchange(ref fullReady, 1);
 
                             if (!_closing)
                             {
@@ -899,7 +911,6 @@ namespace UsnFind
                                     _usnTimer.Start();
                                 }));
 
-                                // 等首次結果已經顯示到畫面上，才在背景低調預熱其餘 3 個排序表，避免啟動期搶 CPU/GC
                                 PrewarmSnapshotAsync(readySnap, 400);
                             }
                         }
@@ -907,6 +918,7 @@ namespace UsnFind
                 }
                 else
                 {
+                    Interlocked.Exchange(ref fullReady, 1);
                     RunFullScanCore();
                 }
             });

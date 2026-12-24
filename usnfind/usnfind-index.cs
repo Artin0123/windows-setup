@@ -1,5 +1,5 @@
 // ==========================================================================
-//  UsnFind — 索引資料模型、二進位快取、設定檔與三向預排序搜尋引擎
+//  UsnFind — 索引資料模型、二進位快取、設定檔與四欄排序搜尋引擎
 //  Windows 內建 csc.exe 為 C# 5 編譯器，不使用 $"..."、?.、nameof 等語法。
 // ==========================================================================
 using System;
@@ -368,18 +368,8 @@ namespace UsnFind
             if (_orderByDateDesc != null) return _orderByDateDesc;
             lock (_dateSortLock)
             {
-                if (_orderByDateDesc != null) return _orderByDateDesc;
-                int n = Items != null ? Items.Length : 0;
-                int[] order = new int[n];
-                long[] keys = new long[n];
-                for (int i = 0; i < n; i++)
-                {
-                    order[i] = i;
-                    keys[i] = -Items[i].LastWriteTicks;
-                }
-                Array.Sort(keys, order);
-                _orderByDateDesc = order;
-                return order;
+                if (_orderByDateDesc == null) _orderByDateDesc = BuildLongDescOrder(false);
+                return _orderByDateDesc;
             }
         }
 
@@ -388,19 +378,23 @@ namespace UsnFind
             if (_orderBySizeDesc != null) return _orderBySizeDesc;
             lock (_sizeSortLock)
             {
-                if (_orderBySizeDesc != null) return _orderBySizeDesc;
-                int n = Items != null ? Items.Length : 0;
-                int[] order = new int[n];
-                long[] keys = new long[n];
-                for (int i = 0; i < n; i++)
-                {
-                    order[i] = i;
-                    keys[i] = -Items[i].Size;
-                }
-                Array.Sort(keys, order);
-                _orderBySizeDesc = order;
-                return order;
+                if (_orderBySizeDesc == null) _orderBySizeDesc = BuildLongDescOrder(true);
+                return _orderBySizeDesc;
             }
+        }
+
+        private int[] BuildLongDescOrder(bool bySize)
+        {
+            int n = Items != null ? Items.Length : 0;
+            int[] order = new int[n];
+            long[] keys = new long[n];
+            for (int i = 0; i < n; i++)
+            {
+                order[i] = i;
+                keys[i] = bySize ? -Items[i].Size : -Items[i].LastWriteTicks;
+            }
+            Array.Sort(keys, order);
+            return order;
         }
 
         public int[] GetOrderByNameAsc()
@@ -941,7 +935,7 @@ namespace UsnFind
                 }
             }
 
-            // 不在建構快照當下同步排全部 3 張表，改由第一次使用時以原生鍵值 Array.Sort 按需建立並背景預熱
+            // 排序索引表採按需建立與背景預熱
             return new SearchSnapshot
             {
                 Items = items,
@@ -1159,6 +1153,33 @@ namespace UsnFind
                    (token.Length == 2 || token[2] == '\\' || token[2] == '/');
         }
 
+        private static HashSet<VolumeFileKey> FilterFolders(
+            Dictionary<VolumeFileKey, FolderNode> allFolders,
+            HashSet<VolumeFileKey> currentSet,
+            Func<VolumeFileKey, string, bool> predicate)
+        {
+            HashSet<VolumeFileKey> result = new HashSet<VolumeFileKey>();
+            if (currentSet != null)
+            {
+                foreach (VolumeFileKey fk in currentSet)
+                {
+                    FolderNode fn;
+                    if (!allFolders.TryGetValue(fk, out fn)) continue;
+                    string fp = FolderNode.ResolvePath(allFolders, fn, 0, false, 0);
+                    if (predicate(fk, fp)) result.Add(fk);
+                }
+            }
+            else
+            {
+                foreach (KeyValuePair<VolumeFileKey, FolderNode> kv in allFolders)
+                {
+                    string fp = FolderNode.ResolvePath(allFolders, kv.Value, 0, false, 0);
+                    if (predicate(kv.Key, fp)) result.Add(kv.Key);
+                }
+            }
+            return result;
+        }
+
         private static void SortMatchedIndices(SearchSnapshot snap, List<int> matched, SortColumn sortCol, bool sortDesc)
         {
             int mCount = matched.Count;
@@ -1245,7 +1266,7 @@ namespace UsnFind
                 }
             }
 
-            // 針對完整路徑範圍，先在「資料夾表」算好符合的 FolderKey 集合，完全避免對百萬檔案拼接完整路徑字串
+            // 以資料夾雜湊表預篩完整路徑與部分路徑，避免對全盤檔案逐一拼接完整路徑
             HashSet<VolumeFileKey> allowedFolders = null;
             List<string> exactFileScopes = null;
             if (scopePaths != null && snap.Folders != null)
@@ -1254,52 +1275,34 @@ namespace UsnFind
                 {
                     string sp = scopePaths[s];
                     char spDrive = char.ToUpperInvariant(sp[0]);
-                    HashSet<VolumeFileKey> matchedForThis = new HashSet<VolumeFileKey>();
-                    foreach (KeyValuePair<VolumeFileKey, FolderNode> kv in snap.Folders)
+                    HashSet<VolumeFileKey> matchedForThis = FilterFolders(snap.Folders, allowedFolders, delegate(VolumeFileKey fk, string fp)
                     {
-                        if (kv.Key.Drive != spDrive) continue;
-                        string fp = FolderNode.ResolvePath(snap.Folders, kv.Value, 0, false, 0);
-                        if (AppSettings.IsSameOrChildPath(fp, sp))
-                            matchedForThis.Add(kv.Key);
-                    }
+                        return fk.Drive == spDrive && AppSettings.IsSameOrChildPath(fp, sp);
+                    });
 
                     if (matchedForThis.Count > 0)
                     {
-                        if (allowedFolders == null) allowedFolders = matchedForThis;
-                        else allowedFolders.IntersectWith(matchedForThis);
+                        allowedFolders = matchedForThis;
                     }
                     else
                     {
-                        // 可能是使用者直接貼上單一「檔案」的完整路徑：縮小到其父資料夾再做精確比對
+                        // 單一檔案完整路徑：縮小到其父資料夾再精確比對
                         string parentDir = AppSettings.NormalizePath(Path.GetDirectoryName(sp));
-                        HashSet<VolumeFileKey> parentSet = new HashSet<VolumeFileKey>();
-                        if (parentDir.Length >= 3)
-                        {
-                            foreach (KeyValuePair<VolumeFileKey, FolderNode> kv in snap.Folders)
+                        allowedFolders = (parentDir.Length >= 3)
+                            ? FilterFolders(snap.Folders, allowedFolders, delegate(VolumeFileKey fk, string fp)
                             {
-                                if (kv.Key.Drive != spDrive) continue;
-                                string fp = FolderNode.ResolvePath(snap.Folders, kv.Value, 0, false, 0);
-                                if (string.Equals(fp, parentDir, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    parentSet.Add(kv.Key);
-                                    break;
-                                }
-                            }
-                        }
-                        if (allowedFolders == null) allowedFolders = parentSet;
-                        else allowedFolders.IntersectWith(parentSet);
+                                return fk.Drive == spDrive && string.Equals(fp, parentDir, StringComparison.OrdinalIgnoreCase);
+                            })
+                            : new HashSet<VolumeFileKey>();
 
                         if (exactFileScopes == null) exactFileScopes = new List<string>();
                         exactFileScopes.Add(sp);
                     }
-                }
 
-                if (allowedFolders != null && allowedFolders.Count == 0)
-                    return new int[0];
+                    if (allowedFolders.Count == 0) return new int[0];
+                }
             }
 
-            // 針對部分路徑詞（例如 "coding\usnfind" 或 "Downloads\"），同樣先用最後一個 '\' 之前的片段預篩資料夾表，
-            // 避免對全盤百萬檔案拼接完整路徑字串
             if (pathContains != null && snap.Folders != null)
             {
                 for (int p = 0; p < pathContains.Count; p++)
@@ -1309,37 +1312,15 @@ namespace UsnFind
                     string dirFragment = (lastSlash > 0) ? pc.Substring(0, lastSlash) : "";
                     if (dirFragment.Length == 0) continue;
 
-                    HashSet<VolumeFileKey> matchedByFrag = new HashSet<VolumeFileKey>();
-                    if (allowedFolders != null)
+                    allowedFolders = FilterFolders(snap.Folders, allowedFolders, delegate(VolumeFileKey fk, string fp)
                     {
-                        foreach (VolumeFileKey fk in allowedFolders)
-                        {
-                            FolderNode fn;
-                            if (!snap.Folders.TryGetValue(fk, out fn)) continue;
-                            string fp = FolderNode.ResolvePath(snap.Folders, fn, 0, false, 0);
-                            if (fp.IndexOf(dirFragment, StringComparison.OrdinalIgnoreCase) >= 0)
-                                matchedByFrag.Add(fk);
-                        }
-                        allowedFolders = matchedByFrag;
-                    }
-                    else
-                    {
-                        foreach (KeyValuePair<VolumeFileKey, FolderNode> kv in snap.Folders)
-                        {
-                            string fp = FolderNode.ResolvePath(snap.Folders, kv.Value, 0, false, 0);
-                            if (fp.IndexOf(dirFragment, StringComparison.OrdinalIgnoreCase) >= 0)
-                                matchedByFrag.Add(kv.Key);
-                        }
-                        allowedFolders = matchedByFrag;
-                    }
-
-                    if (allowedFolders.Count == 0)
-                        return new int[0];
+                        return fp.IndexOf(dirFragment, StringComparison.OrdinalIgnoreCase) >= 0;
+                    });
+                    if (allowedFolders.Count == 0) return new int[0];
                 }
             }
 
-            // 若有過濾條件且該欄位的全量排序表尚未建立（例如剛從右鍵冷啟動），
-            // 直接先過濾出命中項目再只排命中子集，省去對百萬筆無關資料做全量排序！
+            // 有過濾條件且該欄尚未快取全量排序表時，先過濾再只排命中子集
             bool hasFilter = (rawTokens.Count > 0);
             bool useFilterFirst = hasFilter && !snap.HasCachedOrder(sortCol);
 
