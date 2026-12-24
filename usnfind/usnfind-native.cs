@@ -96,6 +96,26 @@ namespace UsnFind
             try { SendMessage(box.Handle, EM_SETCUEBANNER, (IntPtr)1, placeholder ?? ""); }
             catch { }
         }
+
+        /// <summary>
+        /// 讀取 Windows 檔案總管「顯示隱藏的項目」設定（Hidden == 1 表示顯示，2 表示隱藏）。
+        /// </summary>
+        public static bool IsExplorerShowingHidden()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", false))
+                {
+                    if (key == null) return false;
+                    object val = key.GetValue("Hidden");
+                    return val != null && Convert.ToInt32(val) == 1;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
     }
 
     internal sealed class DarkMenuColorTable : ProfessionalColorTable
@@ -388,16 +408,16 @@ namespace UsnFind
         private static readonly string[] Targets = new string[]
         {
             @"Software\Classes\Directory\shell\" + KeyName,
-            @"Software\Classes\Directory\Background\shell\" + KeyName,
-            @"Software\Classes\Drive\shell\" + KeyName
+            @"Software\Classes\Directory\Background\shell\" + KeyName
         };
 
         private static readonly string[] ArgTemplates = new string[]
         {
             "\"%1\"",
-            "\"%V\"",
-            "\"%1\""
+            "\"%V\""
         };
+
+        private const string FolderOnlyAppliesTo = "NOT System.FileName:~=\":\"";
 
         public enum Status
         {
@@ -448,6 +468,7 @@ namespace UsnFind
                     if (key == null) continue;
                     key.SetValue(null, MenuLabel);
                     key.SetValue("Icon", "\"" + exePath + "\",0");
+                    key.SetValue("AppliesTo", FolderOnlyAppliesTo);
                     using (RegistryKey cmdKey = key.CreateSubKey("command"))
                     {
                         if (cmdKey != null)

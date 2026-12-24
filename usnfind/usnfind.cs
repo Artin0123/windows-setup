@@ -108,6 +108,7 @@ namespace UsnFind
         // 搜尋結果狀態
         private SearchSnapshot _activeSnapshot;
         private bool _isPreviewSnapshot;
+        private bool _showHidden;
         private int[] _matchedIndices = new int[0];
         private int _searchGen;
         private SortColumn _displayedSortCol;
@@ -138,6 +139,7 @@ namespace UsnFind
 
             _settings = AppSettings.Load(_settingsPath);
             _initialScope = initialScope ?? "";
+            _showHidden = NativeUi.IsExplorerShowingHidden();
             _displayedSortCol = _settings.SortCol;
             _displayedSortDesc = _settings.SortDesc;
             _activeSnapshot = _store.GetSnapshot();
@@ -452,6 +454,7 @@ namespace UsnFind
             ActiveControl = _txtSearch;
             Load += OnFormLoad;
             Shown += OnFormShown;
+            Activated += OnFormActivated;
             FormClosing += OnFormClosing;
             KeyDown += OnFormKeyDown;
         }
@@ -796,6 +799,16 @@ namespace UsnFind
             _txtSearch.SelectionLength = 0;
         }
 
+        private void OnFormActivated(object sender, EventArgs e)
+        {
+            bool curHidden = NativeUi.IsExplorerShowingHidden();
+            if (curHidden != _showHidden)
+            {
+                _showHidden = curHidden;
+                TriggerSearchAsync();
+            }
+        }
+
         private void OnFormLoad(object sender, EventArgs e)
         {
             FitPathColumnWidthInitial();
@@ -832,7 +845,8 @@ namespace UsnFind
                         initialQuery,
                         _settings.SortCol,
                         _settings.SortDesc,
-                        _settings.ShowFolders);
+                        _settings.ShowFolders,
+                        _showHidden);
 
                     if (_closing || Thread.VolatileRead(ref fullReady) != 0)
                         return;
@@ -883,7 +897,8 @@ namespace UsnFind
                                 initialQuery,
                                 _settings.SortCol,
                                 _settings.SortDesc,
-                                _settings.ShowFolders);
+                                _settings.ShowFolders,
+                                _showHidden);
 
                             Interlocked.Exchange(ref fullReady, 1);
 
@@ -1133,13 +1148,14 @@ namespace UsnFind
             SortColumn sortCol = _settings.SortCol;
             bool sortDesc = _settings.SortDesc;
             bool includeFolders = _settings.ShowFolders;
+            bool includeHidden = _showHidden;
 
             ThreadPool.QueueUserWorkItem(delegate
             {
                 Interlocked.Increment(ref _searchRunning);
                 try
                 {
-                    int[] results = SearchEngine.Query(snap, query, sortCol, sortDesc, includeFolders);
+                    int[] results = SearchEngine.Query(snap, query, sortCol, sortDesc, includeFolders, includeHidden);
                     if (_closing || Thread.VolatileRead(ref _searchGen) != myGen) return;
 
                     BeginInvoke(new Action(delegate

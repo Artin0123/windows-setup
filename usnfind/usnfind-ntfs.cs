@@ -28,6 +28,7 @@ namespace UsnFind
         private const uint OPEN_EXISTING = 3;
         private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
 
+        private const uint FILE_ATTRIBUTE_HIDDEN = 0x00000002;
         private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
         private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
 
@@ -271,6 +272,7 @@ namespace UsnFind
                                 string childFull = trailingSlash ? (fullPath + name) : (fullPath + "\\" + name);
                                 bool isDir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
                                 bool isReparse = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                                bool isHidden = (attrs & FILE_ATTRIBUTE_HIDDEN) != 0;
 
                                 if (isDir)
                                 {
@@ -283,6 +285,7 @@ namespace UsnFind
                                             ParentFileId = parentFolderId,
                                             Name = name,
                                             IsIncludeRoot = false,
+                                            IsHidden = isHidden,
                                             LastWriteTicks = FileTimeToLocalTicks(lastWriteFt)
                                         });
                                     }
@@ -294,7 +297,8 @@ namespace UsnFind
                                         FileId = fileId,
                                         Name = name,
                                         Size = endOfFile,
-                                        LastWriteTicks = FileTimeToLocalTicks(lastWriteFt)
+                                        LastWriteTicks = FileTimeToLocalTicks(lastWriteFt),
+                                        IsHidden = isHidden
                                     });
                                 }
                             }
@@ -559,6 +563,9 @@ namespace UsnFind
                 if (!EnumerateDirectoryOnce(drive, cur.FolderId, cur.FullPath, normalizedExcludes, out flist, out slist))
                     continue;
 
+                FolderNode curNode;
+                bool curHidden = folders.TryGetValue(new VolumeFileKey(drive, cur.FolderId), out curNode) && curNode.IsHidden;
+
                 for (int i = 0; i < flist.Count; i++)
                 {
                     FileRecord fr = flist[i];
@@ -570,7 +577,8 @@ namespace UsnFind
                         Name = fr.Name,
                         Size = fr.Size,
                         LastWriteTicks = fr.LastWriteTicks,
-                        IsDirectory = false
+                        IsDirectory = false,
+                        IsHidden = curHidden || fr.IsHidden
                     });
                     fileCount++;
                 }
@@ -582,6 +590,7 @@ namespace UsnFind
                     if (folders.ContainsKey(sub.Key)) continue;
                     string subPath = slash ? (cur.FullPath + sub.Name) : (cur.FullPath + "\\" + sub.Name);
                     sub.CachedPath = subPath;
+                    sub.IsHidden = curHidden || sub.IsHidden;
                     folders[sub.Key] = sub;
                     items.Add(new SearchItem
                     {
@@ -591,7 +600,8 @@ namespace UsnFind
                         Name = sub.Name,
                         Size = -1,
                         LastWriteTicks = sub.LastWriteTicks,
-                        IsDirectory = true
+                        IsDirectory = true,
+                        IsHidden = sub.IsHidden
                     });
                     q.Enqueue(new ScanWorkItem { Drive = drive, FolderId = sub.Key.FileId, FullPath = subPath });
                 }

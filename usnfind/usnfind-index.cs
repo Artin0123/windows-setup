@@ -54,6 +54,7 @@ namespace UsnFind
         public ulong ParentFileId;
         public string Name;
         public bool IsIncludeRoot;
+        public bool IsHidden;
         public long LastWriteTicks;
 
         // 快取完整路徑：在 IndexStore 中配合 CachedPathGen 失效；在不可變的 SearchSnapshot 中單次原子寫入即可
@@ -99,6 +100,7 @@ namespace UsnFind
         public string Name;
         public long Size;
         public long LastWriteTicks;
+        public bool IsHidden;
     }
 
     internal struct SearchItem
@@ -110,6 +112,7 @@ namespace UsnFind
         public long Size; // 資料夾為 -1
         public long LastWriteTicks;
         public bool IsDirectory;
+        public bool IsHidden;
     }
 
     internal sealed class VolumeUsnState
@@ -134,6 +137,9 @@ namespace UsnFind
             if (string.IsNullOrWhiteSpace(raw)) return "";
             string p = raw.Trim().Trim('"');
             if (p.Length == 0) return "";
+            // 命令列傳入 "C:\" 時，尾端 \" 會被 Windows 轉義成引號，Trim 後剩下 "C:"；
+            // 必須在 Path.GetFullPath 之前補回反斜線，否則會被解析成當前工作目錄（如 System32）。
+            if (p.Length == 2 && p[1] == ':') p = p + "\\";
             try
             {
                 p = Path.GetFullPath(p);
@@ -143,7 +149,6 @@ namespace UsnFind
                 return "";
             }
             if (p.Length > 3) p = p.TrimEnd('\\');
-            else if (p.Length == 2 && p[1] == ':') p = p + "\\";
             return p;
         }
 
@@ -580,7 +585,7 @@ namespace UsnFind
     internal sealed class IndexStore
     {
         private const uint CacheMagic = 0x58494655; // "UFIX"
-        private const int CacheVersion = 2;
+        private const int CacheVersion = 3;
 
         private readonly object _lock = new object();
         private Dictionary<VolumeFileKey, FolderNode> _folders = new Dictionary<VolumeFileKey, FolderNode>();
@@ -730,6 +735,7 @@ namespace UsnFind
                                 structureOrNameChanged = true;
                             }
                             existing.LastWriteTicks = obs.LastWriteTicks;
+                            existing.IsHidden = obs.IsHidden;
                             oldChildren.Add(existing.Key.FileId);
                         }
                         else
@@ -879,6 +885,23 @@ namespace UsnFind
             };
         }
 
+        private bool IsFolderEffectivelyHiddenLocked(FolderNode node, Dictionary<VolumeFileKey, bool> memo, int depth)
+        {
+            if (node == null || depth > 128) return false;
+            bool cached;
+            if (memo.TryGetValue(node.Key, out cached)) return cached;
+
+            bool hidden = node.IsHidden;
+            if (!hidden && !node.IsIncludeRoot && node.ParentFileId != 0)
+            {
+                FolderNode parent;
+                if (_folders.TryGetValue(new VolumeFileKey(node.Key.Drive, node.ParentFileId), out parent))
+                    hidden = IsFolderEffectivelyHiddenLocked(parent, memo, depth + 1);
+            }
+            memo[node.Key] = hidden;
+            return hidden;
+        }
+
         private SearchSnapshot BuildSnapshotLocked()
         {
             int totalFiles = 0;
@@ -888,17 +911,20 @@ namespace UsnFind
             int total = _folders.Count + totalFiles;
             SearchItem[] items = new SearchItem[total];
             Dictionary<VolumeFileKey, FolderNode> folderCopy = new Dictionary<VolumeFileKey, FolderNode>(_folders.Count);
+            Dictionary<VolumeFileKey, bool> folderHiddenMemo = new Dictionary<VolumeFileKey, bool>(_folders.Count);
 
             int idx = 0;
             foreach (KeyValuePair<VolumeFileKey, FolderNode> kv in _folders)
             {
                 FolderNode n = kv.Value;
+                bool effHidden = IsFolderEffectivelyHiddenLocked(n, folderHiddenMemo, 0);
                 folderCopy[kv.Key] = new FolderNode
                 {
                     Key = n.Key,
                     ParentFileId = n.ParentFileId,
                     Name = n.Name,
                     IsIncludeRoot = n.IsIncludeRoot,
+                    IsHidden = effHidden,
                     LastWriteTicks = n.LastWriteTicks
                 };
 
@@ -910,7 +936,8 @@ namespace UsnFind
                     Name = n.Name,
                     Size = -1,
                     LastWriteTicks = n.LastWriteTicks,
-                    IsDirectory = true
+                    IsDirectory = true,
+                    IsHidden = effHidden
                 };
             }
 
@@ -918,6 +945,8 @@ namespace UsnFind
             {
                 char drive = kv.Key.Drive;
                 ulong parentId = kv.Key.FileId;
+                bool parentHidden;
+                folderHiddenMemo.TryGetValue(kv.Key, out parentHidden);
                 List<FileRecord> list = kv.Value;
                 for (int i = 0; i < list.Count; i++)
                 {
@@ -930,7 +959,8 @@ namespace UsnFind
                         Name = r.Name,
                         Size = r.Size,
                         LastWriteTicks = r.LastWriteTicks,
-                        IsDirectory = false
+                        IsDirectory = false,
+                        IsHidden = parentHidden || r.IsHidden
                     };
                 }
             }
@@ -992,6 +1022,7 @@ namespace UsnFind
                         ulong fileId = br.ReadUInt64();
                         ulong parentId = br.ReadUInt64();
                         bool isRoot = br.ReadBoolean();
+                        bool isHidden = br.ReadBoolean();
                         long mtime = br.ReadInt64();
                         string name = br.ReadString();
                         VolumeFileKey k = new VolumeFileKey(drive, fileId);
@@ -1000,6 +1031,7 @@ namespace UsnFind
                             Key = k,
                             ParentFileId = parentId,
                             IsIncludeRoot = isRoot,
+                            IsHidden = isHidden,
                             LastWriteTicks = mtime,
                             Name = name
                         };
@@ -1019,6 +1051,7 @@ namespace UsnFind
                             fr.FileId = br.ReadUInt64();
                             fr.Size = br.ReadInt64();
                             fr.LastWriteTicks = br.ReadInt64();
+                            fr.IsHidden = br.ReadBoolean();
                             fr.Name = br.ReadString();
                             list.Add(fr);
                         }
@@ -1082,6 +1115,7 @@ namespace UsnFind
                             bw.Write(n.Key.FileId);
                             bw.Write(n.ParentFileId);
                             bw.Write(n.IsIncludeRoot);
+                            bw.Write(n.IsHidden);
                             bw.Write(n.LastWriteTicks);
                             bw.Write(n.Name ?? "");
                         }
@@ -1099,6 +1133,7 @@ namespace UsnFind
                                 bw.Write(fr.FileId);
                                 bw.Write(fr.Size);
                                 bw.Write(fr.LastWriteTicks);
+                                bw.Write(fr.IsHidden);
                                 bw.Write(fr.Name ?? "");
                             }
                         }
@@ -1218,14 +1253,14 @@ namespace UsnFind
             matched.AddRange(arr);
         }
 
-        public static int[] Query(SearchSnapshot snap, string queryText, SortColumn sortCol, bool sortDesc, bool includeFolders)
+        public static int[] Query(SearchSnapshot snap, string queryText, SortColumn sortCol, bool sortDesc, bool includeFolders, bool includeHidden)
         {
             if (snap == null || snap.Items == null || snap.Items.Length == 0)
                 return new int[0];
 
             List<string> rawTokens = ParseTokens(queryText);
 
-            if (rawTokens.Count == 0 && includeFolders)
+            if (rawTokens.Count == 0 && includeFolders && includeHidden)
             {
                 int[] fullOrder = GetOrderForColumn(snap, sortCol);
                 bool fullRev = IsReverseForColumn(sortCol, sortDesc);
@@ -1338,6 +1373,7 @@ namespace UsnFind
                 SearchItem it = items[idx];
 
                 if (!includeFolders && it.IsDirectory) continue;
+                if (!includeHidden && it.IsHidden) continue;
 
                 // O(1) 雜湊查詢父資料夾是否在指定範圍內，零字串配置
                 if (allowedFolders != null)

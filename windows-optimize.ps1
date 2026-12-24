@@ -76,6 +76,7 @@ $steps = @(
 
             # 1. 複製路徑：檔案／資料夾常駐（系統原生多語言；需保留原廠 CopyAsPathMenu 供 CommandStateHandler 呼叫，否則會變灰）
             & $setReg 'Software\Classes\AllFilesystemObjects\shell\windows.copyaspath' @{
+                'AppliesTo'                = 'NOT System.FileName:~=":"'
                 'CanonicalName'            = '{707C7BC6-685A-4A4D-A275-3966A5A3EFAA}'
                 'CommandStateHandler'      = '{3B1599F9-E00A-4BBF-AD3E-B3F99FA87779}'
                 'CommandStateSync'         = ''
@@ -89,6 +90,7 @@ $steps = @(
 
             # 2. 資料夾空白處：複製當前資料夾路徑（帶雙引號，套用系統多語言名稱與圖示）
             & $setReg 'Software\Classes\Directory\Background\shell\CopyCurrentPath' @{
+                'AppliesTo'          = 'NOT System.FileName:~=":"'
                 'MUIVerb'            = '@shell32.dll,-30329'
                 'Icon'               = 'imageres.dll,-5302'
                 'NoWorkingDirectory' = ''
@@ -99,9 +101,9 @@ $steps = @(
 
             # 3. 開啟 PowerShell：資料夾空白處／資料夾／檔案常駐（套用系統多語言名稱），並於 HKCU 隱藏原廠 Shift 專用項
             $psTargets = @(
-                @{ Key = 'Software\Classes\Directory\Background\shell\OpenPowerShellHere'; Cmd = 'powershell.exe -NoExit -Command "Set-Location -LiteralPath ''%V''"'; Single = $false }
-                @{ Key = 'Software\Classes\Directory\shell\OpenPowerShellHere';            Cmd = 'powershell.exe -NoExit -Command "Set-Location -LiteralPath ''%V''"'; Single = $true }
-                @{ Key = 'Software\Classes\*\shell\OpenPowerShellHere';                    Cmd = 'powershell.exe -NoExit -Command "Set-Location -LiteralPath (Split-Path -LiteralPath ''%V'')"'; Single = $true }
+                @{ Key = 'Software\Classes\Directory\Background\shell\OpenPowerShellHere'; Cmd = 'powershell.exe -NoExit -Command "Set-Location -LiteralPath ''%V''"'; Single = $false; FolderOnly = $true  }
+                @{ Key = 'Software\Classes\Directory\shell\OpenPowerShellHere';            Cmd = 'powershell.exe -NoExit -Command "Set-Location -LiteralPath ''%V''"'; Single = $true;  FolderOnly = $true  }
+                @{ Key = 'Software\Classes\*\shell\OpenPowerShellHere';                    Cmd = 'powershell.exe -NoExit -Command "Set-Location -LiteralPath (Split-Path -LiteralPath ''%V'')"'; Single = $true; FolderOnly = $false }
             )
             foreach ($t in $psTargets) {
                 $props = @{
@@ -109,7 +111,8 @@ $steps = @(
                     'Icon'               = 'powershell.exe,0'
                     'NoWorkingDirectory' = ''
                 }
-                if ($t.Single) { $props['MultiSelectModel'] = 'Single' }
+                if ($t.Single)     { $props['MultiSelectModel'] = 'Single' }
+                if ($t.FolderOnly) { $props['AppliesTo']        = 'NOT System.FileName:~=":"' }
                 & $setReg $t.Key $props
                 & $setReg "$($t.Key)\command" @{ '' = $t.Cmd }
             }
