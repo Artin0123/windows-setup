@@ -1,0 +1,13 @@
+customization:
+  distribution_code_name: Weasel
+  distribution_version: 0.18.0.0
+  generator: "Weasel::UIStyleSettings"
+  modified_time: "Wed Dec 23 16:26:39 2026"
+  rime_version: 1.18.0
+patch:
+  app_options:
+    msedge.exe: {inline_preedit: true}
+  show_notifications:
+    - simplification
+  "style/color_scheme": ps4
+  "style/layout/align_type": center

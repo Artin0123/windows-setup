@@ -1,0 +1,28 @@
+# default.custom.yaml
+# 個人全域設定（搭配上游原版洋蔥純注音 bopomo_onion）
+# 此檔案不會被 rime-update.ps1 覆蓋
+
+patch:
+  # B2: 只保留上游原版洋蔥純注音（不含倉頡與其他外語）
+  schema_list:
+    - schema: bopomo_onion
+
+  switcher/fix_schema_list_order: true
+  # A10: 方案選單快捷鍵只留 Ctrl+`
+  switcher/hotkeys:
+    - Control+grave
+
+  # A11 + A12 + B5: 僅保留詞句移動、翻頁與個人繁簡／Emoji 快捷鍵
+  # A13: 不覆寫 ascii_composer/switch_key（保留預設 Shift 切換中英文）
+  key_binder/bindings:
+    # move by word
+    - { when: composing, accept: ISO_Left_Tab, send: Shift+Left }
+    - { when: composing, accept: Shift+Tab, send: Shift+Left }
+    - { when: composing, accept: Tab, send: Shift+Right }
+    # flip page
+    - { when: has_menu, accept: minus, send: Page_Up }
+    - { when: has_menu, accept: equal, send: Page_Down }
+    - { when: paging, accept: comma, send: Page_Up }
+    - { when: has_menu, accept: period, send: Page_Down }
+    # A12: 個人開關快捷鍵 (Win)
+    - { when: always, accept: Control+Shift+numbersign, toggle: simplification }

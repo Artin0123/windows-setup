@@ -1,0 +1,169 @@
+# bopomo_onion.custom.yaml
+# 上游原版「洋蔥純注音 (bopomo_onion)」個人客製化補丁
+# 此檔案不會被 rime-update.ps1 覆蓋
+#
+# 已套用項目：
+#   A1: 關閉所有注音倒序容錯（零跨字誤傷）；無聲調完整注音改用 derive 優先於殘缺簡拼 abbrev（如 ㄈㄨㄓ 優先「複製」於「輔助」）
+#   A2: 加入 lua_filter@charset_cjk_filter 濾除 CJK 擴展漢字 (Ext-A ~ Ext-G)
+#   A3: 候選標籤改為 [Q, W, E, R, T]、每頁 5 個、Shift+Q/W/E/R/T 選字
+#   A5 + B5: 精簡 Ctrl+` 選單（隱藏中英、半全形、標點；繁簡顯示為「繁體 / 简体」）
+#   A7: BackSpace 改回刪除單個注音符號（而非整字刪除）
+#   A8: 移除用不到／易誤觸的快捷鍵（保留原版 3/4/6/7 避聲調重複按）
+#   B1: 詞庫改指向 bopomo_onion_plus（掛載上游 Plus 版 81 萬 phrases.chtp）
+#   B2: 移除倉頡依賴與反查功能 (reverse2_lookup)
+#   B3: 掛載 Plus 版「精簡／完整字集 (character_range_bhjm)」+ mix_cf2_miss_filter（預設精簡並隱藏選單）
+#   語法模型: 掛載萬象繁體八元語法模型 (wanxiang-lts-zh-hant.gram)
+
+patch:
+  # B2: 移除倉頡依賴
+  schema/dependencies: []
+
+  # A5 + B5: 精簡 Ctrl+` 選單項目
+  switches:
+    - name: ascii_mode
+      reset: 0
+    - name: full_shape
+      reset: 0
+    - name: ascii_punct
+      reset: 0
+    - name: simplification
+      reset: 0
+      states: ["繁體", "简体"]
+    # B3: 預設開啟精簡字集（不顯示於 Ctrl+` 選單）
+    - name: character_range_bhjm
+      reset: 1
+
+  # A2 + B2 + B3: 加入精簡字集濾鏡、CJK 擴展字濾鏡、移除反查濾鏡
+  engine/filters:
+    - simplifier@character_range_bhjm
+    - lua_filter@mix_cf2_miss_filter
+    - simplifier@zh_cn
+    - lua_filter@charset_cjk_filter
+    - uniquifier
+
+  # B3: 精簡字集 OpenCC 濾鏡設定
+  character_range_bhjm:
+    opencc_config: ocm_moedict_big5e_hkscs_jis.json
+    option_name: character_range_bhjm
+    tags: [ abc ]
+
+  # B2: 移除反查 segmentor 與 translator
+  engine/segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - punct_segmentor
+    - fallback_segmentor
+
+  engine/translators:
+    - punct_translator
+    - script_translator
+
+  # A3: 候選標籤與每頁數量
+  menu/alternative_select_labels: [Q, W, E, R, T]
+  menu/page_size: 5
+
+  # A1: 注音拼寫規則（移除 $2$3$1 亂序容錯，其餘與上游原版一致）
+  speller/algebra:
+    - xform/[)(]//
+    - xform/iu/iU/
+    - xform/ui/uI/
+    - xform/ong/ung/
+    - xform/yi?/i/
+    - xform/wu?/u/
+    - xform/iu/v/
+    - xform/([jqx])u/$1v/
+    - xform/([iuv])n/$1en/
+    - xform/zhi?/Z/
+    - xform/chi?/C/
+    - xform/shi?/S/
+    - xform/([zcsr])i/$1/
+    - xform/ai/A/
+    - xform/ei/I/
+    - xform/ao/O/
+    - xform/ou/U/
+    - xform/ang/K/
+    - xform/eng/G/
+    - xform/an/M/
+    - xform/en/N/
+    - xform/er/R/
+    - xform/eh/E/
+    - xform/([iv])e/$1E/
+    # 無聲調完整注音（derive 優先級高於 abbrev，讓打齊所有注音的詞優先排在缺碼簡拼前面，如 ㄈㄨㄓ -> 複製 優先於 輔助）
+    - derive/^([ZCSrzcsiuvaoeEAIOUMNKGR])\d$/$1/
+    - derive/^([bpmfdtnlgkhjqxZCSrzcsiuv])([iuvaoeEAIOUMNKG])\d$/$1$2/
+    - derive/^([bpmfdtnlgkhjqxZCSrzcs])([iuv])([aoeEAIOUMNKG])\d$/$1$2$3/
+    # 殘缺簡拼（abbrev 優先級較低：僅打第 1 碼、聲母+聲調）
+    - abbrev/^([bpmfdtnlgkhjqxZCSrzcsiuvaoeEAIOUMNKGR]).+$/$1/
+    - abbrev/^([bpmfdtnlgkhjqx]).+(\d)$/$1$2/
+    # 內嵌注音文
+    - xform|^＊([12345])$|r$1|
+    - abbrev|^＊([bpmfdtnlgkhjqxZCSrzcsiuvaoeEAIOUMNKGR])$|$1|
+    - abbrev|^＊([bpmfdtnlgkhjqx])$|$1 |
+    - erase|^＊([bpmfdtnlgkhjqx])$||
+    - xform|^＊([ZCSrzcsiuvaoeEAIOUMNKGR])$|$1 |
+    - xform|^＊＊||
+    # 已關閉所有注音倒序容錯（避免跨字吞字／干擾選字）
+    - 'xlit|bpmfdtnlgkhjqxZCSrzcsiuvaoeEAIOUMNKGR12345|1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/- 6347|'
+
+  # B1: 指向橋接詞庫（原版純注音 + Plus 81 萬 phrases.chtp）
+  translator/dictionary: bopomo_onion_plus
+
+  # 萬象繁體語法模型設定（若日後不想使用，將此區塊與下方 grammar 註解即可）
+  translator/contextual_suggestions: true
+  translator/max_homophones: 7
+  translator/max_homographs: 7
+
+  grammar:
+    language: wanxiang-lts-zh-hant
+    collocation_max_length: 6
+    collocation_min_length: 2
+    collocation_penalty: -14
+    non_collocation_penalty: -6
+    weak_collocation_penalty: -100
+    rear_penalty: -18
+
+  # B2: 移除反查正則
+  recognizer/patterns/reverse2_lookup: ~
+
+  # A3 + A7 + A8: 精簡按鍵綁定（保留原版 3/4/6/7 避聲調重複按）
+  key_binder/bindings:
+    # 避 RIME 原設定鍵位衝突
+    - {accept: comma, send: comma, when: has_menu}
+    - {accept: comma, send: comma, when: paging}
+    - {accept: period, send: period, when: has_menu}
+    - {accept: period, send: period, when: paging}
+    - {accept: minus, send: minus, when: has_menu}
+    - {accept: minus, send: minus, when: paging}
+    - {accept: equal, send: equal, when: has_menu}
+    - {accept: equal, send: equal, when: paging}
+    # 切分移位（A8: 已移除 Right / Shift+Right 改寫）
+    - {accept: Up, send: KP_Left, when: composing}
+    - {accept: Up, send: Up, when: paging}
+    - {accept: Shift+Left, send: KP_Left, when: composing}
+    # 選字翻頁
+    - {accept: Left, send: Page_Up, when: paging}
+    - {accept: Right, send: Page_Down, when: paging}
+    - {accept: Shift+Up, send: Page_Up, when: paging}
+    - {accept: Shift+Down, send: Page_Down, when: has_menu}
+    # A3: Shift+Q/W/E/R/T 選字
+    - {accept: Shift+Q, send: Control+1, when: has_menu}
+    - {accept: Shift+W, send: Control+2, when: has_menu}
+    - {accept: Shift+E, send: Control+3, when: has_menu}
+    - {accept: Shift+R, send: Control+4, when: has_menu}
+    - {accept: Shift+T, send: Control+5, when: has_menu}
+    # 回復到 composing 狀態
+    - {accept: Tab, send: Shift+Left, when: paging}
+    # 空白鍵（方向鍵選字時直接上屏）
+    - {accept: space, send: Return, when: paging}
+    # A7: 已移除 BackSpace -> Control+BackSpace（改回刪單個注音符號）
+    - {accept: Shift+BackSpace, send: BackSpace, when: has_menu}
+    # 保留上游原版：避聲調重複按
+    - {accept: 3, send: Escape, when: always}
+    - {accept: 3, send: 3, when: has_menu}
+    - {accept: 4, send: Escape, when: always}
+    - {accept: 4, send: 4, when: has_menu}
+    - {accept: 6, send: Escape, when: always}
+    - {accept: 6, send: 6, when: has_menu}
+    - {accept: 7, send: Escape, when: always}
+    - {accept: 7, send: 7, when: has_menu}

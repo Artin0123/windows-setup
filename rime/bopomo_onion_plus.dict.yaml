@@ -1,0 +1,15 @@
+# Rime dictionary
+# encoding: utf-8
+# 個人橋接詞庫：上游原版洋蔥純注音基礎詞庫 + 原版洋蔥 Plus 81 萬中文詞庫 (phrases.chtp)
+# 此檔案不會被 rime-update.ps1 覆蓋
+---
+name: bopomo_onion_plus
+version: "202612"
+sort: by_weight
+vocabulary: essay-zh-hant-mc
+import_tables:
+  - terra_pinyin_onion
+  - terra_pinyin_onion_add
+  - mixin_bpmf
+  - phrases.chtp
+...
