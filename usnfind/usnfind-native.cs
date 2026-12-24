@@ -468,7 +468,7 @@ namespace UsnFind
                     if (key == null) continue;
                     key.SetValue(null, MenuLabel);
                     key.SetValue("Icon", "\"" + exePath + "\",0");
-                    key.SetValue("AppliesTo", FolderOnlyAppliesTo);
+                    if (i == 0) key.SetValue("AppliesTo", FolderOnlyAppliesTo);
                     using (RegistryKey cmdKey = key.CreateSubKey("command"))
                     {
                         if (cmdKey != null)

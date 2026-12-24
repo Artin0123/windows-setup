@@ -90,7 +90,6 @@ $steps = @(
 
             # 2. 資料夾空白處：複製當前資料夾路徑（帶雙引號，套用系統多語言名稱與圖示）
             & $setReg 'Software\Classes\Directory\Background\shell\CopyCurrentPath' @{
-                'AppliesTo'          = 'NOT System.FileName:~=":"'
                 'MUIVerb'            = '@shell32.dll,-30329'
                 'Icon'               = 'imageres.dll,-5302'
                 'NoWorkingDirectory' = ''
@@ -101,7 +100,7 @@ $steps = @(
 
             # 3. 開啟 PowerShell：資料夾空白處／資料夾／檔案常駐（套用系統多語言名稱），並於 HKCU 隱藏原廠 Shift 專用項
             $psTargets = @(
-                @{ Key = 'Software\Classes\Directory\Background\shell\OpenPowerShellHere'; Cmd = 'powershell.exe -NoExit -Command "Set-Location -LiteralPath ''%V''"'; Single = $false; FolderOnly = $true  }
+                @{ Key = 'Software\Classes\Directory\Background\shell\OpenPowerShellHere'; Cmd = 'powershell.exe -NoExit -Command "Set-Location -LiteralPath ''%V''"'; Single = $false; FolderOnly = $false }
                 @{ Key = 'Software\Classes\Directory\shell\OpenPowerShellHere';            Cmd = 'powershell.exe -NoExit -Command "Set-Location -LiteralPath ''%V''"'; Single = $true;  FolderOnly = $true  }
                 @{ Key = 'Software\Classes\*\shell\OpenPowerShellHere';                    Cmd = 'powershell.exe -NoExit -Command "Set-Location -LiteralPath (Split-Path -LiteralPath ''%V'')"'; Single = $true; FolderOnly = $false }
             )
