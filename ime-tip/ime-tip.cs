@@ -22,6 +22,7 @@ namespace ImeTip {
         public const int IMC_GETCONVERSIONMODE = 0x0001;
         public const int IMC_GETOPENSTATUS = 0x0005;
         public const uint SMTO_ABORTIFHUNG = 0x0002;
+        public const int VK_LBUTTON = 0x01;
         public const int VK_CAPITAL = 0x14;
         public const uint OBJID_CARET = 0xFFFFFFF8;
         public const int OBJID_CARET_SIGNED = -8;
@@ -127,7 +128,7 @@ namespace ImeTip {
             void FindFirstBuildCache();
             void FindAllBuildCache();
             void BuildUpdatedCache();
-            void GetCurrentPropertyValue();
+            [PreserveSig] int GetCurrentPropertyValue(int propertyId, out object retVal);
             void GetCurrentPropertyValueEx();
             void GetCachedPropertyValue();
             void GetCachedPropertyValueEx();
@@ -189,6 +190,8 @@ namespace ImeTip {
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint idThread);
         [DllImport("user32.dll")] public static extern short GetKeyState(int nVirtKey);
+        [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+        [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
         [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
         [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -367,10 +370,10 @@ namespace ImeTip {
         }
     }
 
-    // 終端機底線提示視窗：純實色無邊框，每個狀態最多 2 階（主色 + 同色系深色備援）
+    // 終端機底線提示視窗：純實色無邊框，依背景明暗自動切換「深底高亮／白底飽和」兩階
     class CaretBarForm : Form {
-        private Color _baseColor = Color.FromArgb(92, 194, 255);
-        private Color _altColor = Color.FromArgb(14, 98, 168);
+        private Color _darkBgColor = Color.FromArgb(92, 194, 255);
+        private Color _lightBgColor = Color.FromArgb(2, 132, 199);
         private Color _renderedColor = Color.FromArgb(92, 194, 255);
         private readonly int _w;
         private readonly int _h;
@@ -378,6 +381,7 @@ namespace ImeTip {
         private int _lastColorY = int.MinValue;
         private IntPtr _lastColorHwnd = IntPtr.Zero;
         private bool _isShown = false;
+        public bool IsShown { get { return _isShown; } }
         private bool _needsColorRefresh = false;
 
         public CaretBarForm() {
@@ -408,12 +412,12 @@ namespace ImeTip {
             }
         }
 
-        public void SetPalette(Color baseColor, Color altColor) {
-            if (_baseColor == baseColor && _altColor == altColor) return;
-            _baseColor = baseColor;
-            _altColor = altColor;
+        public void SetPalette(Color darkBgColor, Color lightBgColor) {
+            if (_darkBgColor == darkBgColor && _lightBgColor == lightBgColor) return;
+            _darkBgColor = darkBgColor;
+            _lightBgColor = lightBgColor;
             _needsColorRefresh = true;
-            ApplyRenderedColor(baseColor);
+            ApplyRenderedColor(darkBgColor);
         }
 
         private void ApplyRenderedColor(Color c) {
@@ -422,19 +426,23 @@ namespace ImeTip {
             BackColor = c;
         }
 
-        // 同時檢查「輸入框內緊鄰上方（y - 3）」與「底線落點列（y + _h/2）」兩列各 3 點：
-        // 任一列有過半點與主色相近，就自動切換成同色系深色（涵蓋輸入框底色與底部邊框兩種情況）
+        // 取樣「輸入框內緊鄰上方（y - 3）」與「底線落點列（y + _h/2）」兩列各 3 點：
+        // 1. 依背景平均亮度決定預設色（深底用高亮版、白／淺底用飽和深版）
+        // 2. 若任一列過半點與該色 RGB 過近（例如同色系輸入框或邊框），自動反切另一階避免融色
         private Color PickContrastShade(int x, int y, int prevX, int prevY, bool wasShown) {
             IntPtr hdc = Native.GetDC(IntPtr.Zero);
-            if (hdc == IntPtr.Zero) return _baseColor;
+            if (hdc == IntPtr.Zero) return _darkBgColor;
             try {
                 Rectangle scr = Screen.FromPoint(new Point(x, y)).Bounds;
                 int[] rows = { y - 3, y + _h / 2 };
                 int[] sx = { x + 1, x + _w / 2, x + _w - 1 };
 
-                foreach (int sampleY in rows) {
-                    int closeCount = 0;
-                    int validCount = 0;
+                int[,] rVal = new int[2, 3], gVal = new int[2, 3], bVal = new int[2, 3];
+                bool[,] ok = new bool[2, 3];
+                int sumLum = 0, totalValid = 0;
+
+                for (int r = 0; r < 2; r++) {
+                    int sampleY = rows[r];
                     for (int i = 0; i < 3; i++) {
                         int px = sx[i];
                         if (wasShown && px >= prevX && px < prevX + _w && sampleY >= prevY && sampleY < prevY + _h) {
@@ -443,17 +451,32 @@ namespace ImeTip {
                         }
                         uint cref = Native.GetPixel(hdc, px, sampleY);
                         if (cref == 0xFFFFFFFF) continue;
-                        validCount++;
+                        ok[r, i] = true;
                         int bgR = (int)(cref & 0xFF);
                         int bgG = (int)((cref >> 8) & 0xFF);
                         int bgB = (int)((cref >> 16) & 0xFF);
-                        int dist = Math.Abs(bgR - _baseColor.R) + Math.Abs(bgG - _baseColor.G) + Math.Abs(bgB - _baseColor.B);
-                        if (dist < 130) closeCount++;
+                        rVal[r, i] = bgR; gVal[r, i] = bgG; bVal[r, i] = bgB;
+                        sumLum += (bgR * 299 + bgG * 587 + bgB * 114) / 1000;
+                        totalValid++;
+                    }
+                }
+
+                bool isDarkBg = (totalValid == 0) || (sumLum / totalValid < 128);
+                Color primary = isDarkBg ? _darkBgColor : _lightBgColor;
+                Color fallback = isDarkBg ? _lightBgColor : _darkBgColor;
+
+                for (int r = 0; r < 2; r++) {
+                    int closeCount = 0, validCount = 0;
+                    for (int i = 0; i < 3; i++) {
+                        if (!ok[r, i]) continue;
+                        validCount++;
+                        int dist = Math.Abs(rVal[r, i] - primary.R) + Math.Abs(gVal[r, i] - primary.G) + Math.Abs(bVal[r, i] - primary.B);
+                        if (dist < 110) closeCount++;
                     }
                     if (validCount > 0 && closeCount * 2 >= validCount)
-                        return _altColor;
+                        return fallback;
                 }
-                return _baseColor;
+                return primary;
             } finally {
                 Native.ReleaseDC(IntPtr.Zero, hdc);
             }
@@ -505,16 +528,18 @@ namespace ImeTip {
         private static readonly Guid IID_TextPattern2 = new Guid("506A921A-FCC9-409F-B23B-37EB74106872");
         private const int UIA_TextPatternId  = 10014;
         private const int UIA_TextPattern2Id = 10024;
-        // 黃／藍／紅高區分度三原色（索引對應 ImeState：0=English, 1=Chinese, 2=Caps）
-        private static readonly Color[] PaletteBase = {
-            Color.FromArgb(92, 194, 255),  // 英文：亮天藍 #5CC2FF
-            Color.FromArgb(250, 204, 21),  // 中文：鮮明金黃 #FACC15
-            Color.FromArgb(244, 63, 94)    // 大寫：鮮明玫瑰紅 #F43F5E
+        private const int UIA_ControlTypePropertyId = 30003;
+        private const int UIA_EditControlTypeId = 50004;
+        // 橘／藍／紫雙階自適應三色（索引對應 ImeState：0=English, 1=Chinese, 2=Caps）
+        private static readonly Color[] PaletteDarkBg = {
+            Color.FromArgb(92, 194, 255),  // 英文（深底高亮）：亮天藍 #5CC2FF
+            Color.FromArgb(251, 146, 60),  // 中文（深底高亮）：亮橘 #FB923C
+            Color.FromArgb(192, 132, 252)  // 大寫（深底高亮）：亮紫 #C084FC
         };
-        private static readonly Color[] PaletteAlt = {
-            Color.FromArgb(14, 98, 168),   // 深藍 #0E62A8
-            Color.FromArgb(161, 98, 7),    // 深琥珀 #A16207
-            Color.FromArgb(159, 18, 57)    // 深紅 #9F1239
+        private static readonly Color[] PaletteLightBg = {
+            Color.FromArgb(2, 132, 199),   // 英文（白底飽和）：寶藍 #0284C7
+            Color.FromArgb(234, 88, 12),   // 中文（白底飽和）：深橘 #EA580C
+            Color.FromArgb(124, 58, 237)   // 大寫（白底飽和）：深紫 #7C3AED
         };
 
         private readonly NotifyIcon _tray;
@@ -543,6 +568,7 @@ namespace ImeTip {
         private readonly HashSet<string> _caretApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private int _staleX = int.MinValue, _staleY = int.MinValue;
         private bool _hasStaleGuard = false;
+        private bool _wasLButtonDown = false;
         private int _prevCx = int.MinValue, _prevCy = int.MinValue;
         private bool _cleanedUp = false;
 
@@ -550,8 +576,8 @@ namespace ImeTip {
             CursorRecolor.CaptureNativeIBeam();
             Color darkOutline = Color.FromArgb(30, 30, 30); // 中性深灰 #1E1E1E（貼合深色編輯器底色，不顯黑邊又防縮放變細）
             for (int i = 0; i < 3; i++) {
-                _curDark[i]  = CursorRecolor.CreateColoredIBeam(PaletteBase[i], darkOutline);
-                _curLight[i] = CursorRecolor.CreateColoredIBeam(PaletteBase[i], Color.Empty); // 淺色視窗無外框（純 1px）
+                _curDark[i]  = CursorRecolor.CreateColoredIBeam(PaletteDarkBg[i], darkOutline);
+                _curLight[i] = CursorRecolor.CreateColoredIBeam(PaletteLightBg[i], Color.Empty); // 淺色視窗用飽和深色、無外框
             }
 
             _bar = new CaretBarForm();
@@ -624,11 +650,17 @@ namespace ImeTip {
 
             ImeState state = DetectImeState(focusHwnd, tid);
 
-            // 只在「同一個視窗切換分頁（標題改變）」時啟動殘影過濾；換到全新視窗時不誤殺預設聚焦的輸入框
+            // 只在「同一個視窗切換分頁（標題改變）且當下底線正在顯示」時啟動殘影過濾；
+            // 換到全新視窗或原本沒顯示底線時不誤殺後續自動聚焦的輸入框（如瀏覽器按 + 開新分頁）
+            bool lbtnDown = (Native.GetAsyncKeyState(Native.VK_LBUTTON) & 0x8000) != 0;
+            bool lbtnJustPressed = lbtnDown && !_wasLButtonDown;
+            _wasLButtonDown = lbtnDown;
+
             string fgTitle = GetWindowTitle(fg);
             bool fgChanged = (fg != _lastFgHwnd);
             bool titleChanged = !fgChanged && (fgTitle != _lastFgTitle);
             if (fgChanged || titleChanged) {
+                bool wasBarShown = _bar.IsShown;
                 _lastFgHwnd = fg;
                 _lastFgTitle = fgTitle;
                 _fallbackUnlocked = false;
@@ -639,24 +671,31 @@ namespace ImeTip {
                 if (fgChanged) {
                     _lastFgProc = GetProcessName(pid);
                     _hasStaleGuard = false;
-                } else if (_prevCx != int.MinValue) {
+                } else if (wasBarShown && _prevCx != int.MinValue) {
                     _staleX = _prevCx;
                     _staleY = _prevCy;
                     _hasStaleGuard = true;
                 }
             }
 
+            // 殘影鎖定期間，若使用者在該輸入框附近重新點擊滑鼠左鍵，立刻解除鎖定讓底線出現
+            if (_hasStaleGuard && !titleChanged && lbtnJustPressed) {
+                Native.POINT pt;
+                if (Native.GetCursorPos(out pt) && Math.Abs(pt.Y - _staleY) < 80)
+                    _hasStaleGuard = false;
+            }
+
             bool userToggledIme = false;
             if (!_lastState.HasValue || state != _lastState.Value) {
                 userToggledIme = _lastState.HasValue && !fgChanged && !titleChanged;
                 _lastState = state;
-                _bar.SetPalette(PaletteBase[(int)state], PaletteAlt[(int)state]);
+                _bar.SetPalette(PaletteDarkBg[(int)state], PaletteLightBg[(int)state]);
             }
 
             int cx, cBottom;
             if (TryGetCaretScreenPos(fg, hasGti, ref gti, focusHwnd, true, out cx, out cBottom)) {
                 if (_hasStaleGuard) {
-                    if (cx == _staleX && cBottom == _staleY) {
+                    if (cx == _staleX && cBottom == _staleY && !IsFocusedElementEdit()) {
                         _bar.HideBar();
                         HandleNoCaret(fg, state, userToggledIme);
                         return;
@@ -889,6 +928,22 @@ namespace ImeTip {
             return false;
         }
 
+        // 檢查 UIA 目前聚焦元件是否為標準輸入框（Edit），用於放行開新分頁自動聚焦網址列而不放行網頁殘影
+        private bool IsFocusedElementEdit() {
+            if (_uia == null) return false;
+            Native.IUIAutomationElement focused = null;
+            try {
+                if (_uia.GetFocusedElement(out focused) != 0 || focused == null) return false;
+                object val;
+                if (focused.GetCurrentPropertyValue(UIA_ControlTypePropertyId, out val) == 0 && val is int)
+                    return (int)val == UIA_EditControlTypeId;
+            } catch {
+            } finally {
+                if (focused != null) Marshal.ReleaseComObject(focused);
+            }
+            return false;
+        }
+
         private bool TryGetCaretFromUia(bool hasFgRect, Native.RECT fgRect, out int x, out int bottom) {
             x = 0; bottom = 0;
             Native.IUIAutomationElement focused = null;
@@ -957,7 +1012,7 @@ namespace ImeTip {
             using (var bmp = new Bitmap(16, 16))
             using (var g = Graphics.FromImage(bmp)) {
                 g.Clear(Color.Transparent);
-                using (var b = new SolidBrush(PaletteBase[(int)ImeState.English]))
+                using (var b = new SolidBrush(PaletteDarkBg[(int)ImeState.English]))
                     g.FillRectangle(b, 2, 2, 12, 12);
                 _fallbackHIcon = bmp.GetHicon();
                 return Icon.FromHandle(_fallbackHIcon);
