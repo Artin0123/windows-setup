@@ -417,7 +417,6 @@ namespace ImeTip {
             _darkBgColor = darkBgColor;
             _lightBgColor = lightBgColor;
             _needsColorRefresh = true;
-            ApplyRenderedColor(darkBgColor);
         }
 
         private void ApplyRenderedColor(Color c) {
@@ -568,6 +567,7 @@ namespace ImeTip {
         private readonly HashSet<string> _caretApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private int _staleX = int.MinValue, _staleY = int.MinValue;
         private bool _hasStaleGuard = false;
+        private int _lastStaleCheckTick = 0;
         private bool _wasLButtonDown = false;
         private int _prevCx = int.MinValue, _prevCy = int.MinValue;
         private bool _cleanedUp = false;
@@ -610,7 +610,7 @@ namespace ImeTip {
         private void OnCaretLocationEvent(IntPtr hHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime) {
             if (idObject != Native.OBJID_CARET_SIGNED || !_lastState.HasValue) return;
             IntPtr fg = Native.GetForegroundWindow();
-            if (fg == IntPtr.Zero) return;
+            if (fg == IntPtr.Zero || fg != _lastFgHwnd) return;
 
             uint pid;
             uint tid = Native.GetWindowThreadProcessId(fg, out pid);
@@ -636,6 +636,8 @@ namespace ImeTip {
             IntPtr fg = Native.GetForegroundWindow();
             if (fg == IntPtr.Zero) {
                 _bar.HideBar();
+                _noCaretSince = 0;
+                DisableCursorFallback();
                 return;
             }
 
@@ -675,6 +677,7 @@ namespace ImeTip {
                     _staleX = _prevCx;
                     _staleY = _prevCy;
                     _hasStaleGuard = true;
+                    _lastStaleCheckTick = 0;
                 }
             }
 
@@ -695,10 +698,18 @@ namespace ImeTip {
             int cx, cBottom;
             if (TryGetCaretScreenPos(fg, hasGti, ref gti, focusHwnd, true, out cx, out cBottom)) {
                 if (_hasStaleGuard) {
-                    if (cx == _staleX && cBottom == _staleY && !IsFocusedElementEdit()) {
-                        _bar.HideBar();
-                        HandleNoCaret(fg, state, userToggledIme);
-                        return;
+                    if (cx == _staleX && cBottom == _staleY) {
+                        int now = Environment.TickCount;
+                        bool isEdit = false;
+                        if (_lastStaleCheckTick == 0 || unchecked(now - _lastStaleCheckTick) >= 150) {
+                            _lastStaleCheckTick = (now == 0) ? 1 : now;
+                            isEdit = IsFocusedElementEdit();
+                        }
+                        if (!isEdit) {
+                            _bar.HideBar();
+                            HandleNoCaret(fg, state, userToggledIme);
+                            return;
+                        }
                     }
                     _hasStaleGuard = false;
                 }
@@ -886,19 +897,22 @@ namespace ImeTip {
                 Native.IAccessible acc;
                 if (Native.AccessibleObjectFromWindow(focusHwnd, Native.OBJID_CARET, ref iid, out acc) == 0 && acc != null) {
                     bool visible = true;
-                    try {
-                        object stObj = acc.get_accState(0);
-                        if (stObj is int) {
-                            int st = (int)stObj;
-                            if ((st & (Native.STATE_SYSTEM_INVISIBLE | Native.STATE_SYSTEM_OFFSCREEN)) != 0)
-                                visible = false;
-                        }
-                    } catch { }
-
                     int left = 0, top = 0, w = 0, h = 0;
-                    if (visible)
-                        acc.accLocation(out left, out top, out w, out h, 0);
-                    Marshal.ReleaseComObject(acc);
+                    try {
+                        try {
+                            object stObj = acc.get_accState(0);
+                            if (stObj is int) {
+                                int st = (int)stObj;
+                                if ((st & (Native.STATE_SYSTEM_INVISIBLE | Native.STATE_SYSTEM_OFFSCREEN)) != 0)
+                                    visible = false;
+                            }
+                        } catch { }
+
+                        if (visible)
+                            acc.accLocation(out left, out top, out w, out h, 0);
+                    } finally {
+                        Marshal.ReleaseComObject(acc);
+                    }
 
                     if (visible && h > 0 && h < 300 && (left != 0 || top != 0)) {
                         int btm = top + h;
