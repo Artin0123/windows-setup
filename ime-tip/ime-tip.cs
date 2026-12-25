@@ -1,10 +1,11 @@
-// ime-tip.cs - 極簡中英輸入法狀態提示（文字游標旁終端機底線，不動系統滑鼠游標）
+// ime-tip.cs - 極簡中英輸入法狀態提示（文字游標旁終端機底線＋無底線自動備援三色 I-Beam）
 // 編譯：csc-build.cmd /nopause ime-tip\ime-tip.cs
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -26,6 +27,7 @@ namespace ImeTip {
         public const int OBJID_CARET_SIGNED = -8;
         public const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
         public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+        public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
         public const int STATE_SYSTEM_INVISIBLE = 0x00008000;
         public const int STATE_SYSTEM_OFFSCREEN = 0x00010000;
 
@@ -201,7 +203,10 @@ namespace ImeTip {
         [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
         [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder lpString, int nMaxCount);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+        [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
         [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
         [DllImport("gdi32.dll")] public static extern uint GetPixel(IntPtr hdc, int nXPos, int nYPos);
@@ -363,12 +368,12 @@ namespace ImeTip {
     }
 
     // 終端機底線提示視窗：純實色無邊框，每個狀態最多 2 階（主色 + 同色系深色備援）
-    // 若日後想改回方框樣式，將 USE_SQUARE_STYLE 改為 true 重新編譯即可
+    // 若日後想改回方框樣式，將 UseSquareStyle 改為 true 重新編譯即可
     class CaretBarForm : Form {
-        private const bool USE_SQUARE_STYLE = false;
-        private Color _baseColor = Color.FromArgb(56, 189, 248);
-        private Color _altColor = Color.FromArgb(3, 105, 161);
-        private Color _renderedColor = Color.FromArgb(56, 189, 248);
+        private static readonly bool UseSquareStyle = false;
+        private Color _baseColor = Color.FromArgb(92, 194, 255);
+        private Color _altColor = Color.FromArgb(14, 98, 168);
+        private Color _renderedColor = Color.FromArgb(92, 194, 255);
         private readonly int _w;
         private readonly int _h;
         private int _lastX = int.MinValue, _lastY = int.MinValue;
@@ -389,7 +394,7 @@ namespace ImeTip {
             using (var g = Graphics.FromHwnd(IntPtr.Zero))
                 scale = g.DpiX / 96.0f;
 
-            if (USE_SQUARE_STYLE) {
+            if (UseSquareStyle) {
                 _w = (int)Math.Round(7 * scale);
                 _h = _w;
             } else {
@@ -402,7 +407,7 @@ namespace ImeTip {
 
         protected override void OnPaint(PaintEventArgs e) {
             base.OnPaint(e);
-            if (USE_SQUARE_STYLE) {
+            if (UseSquareStyle) {
                 using (var pen = new Pen(Color.FromArgb(15, 23, 42), 1f))
                     e.Graphics.DrawRectangle(pen, 0, 0, _w - 1, _h - 1);
             }
@@ -483,7 +488,7 @@ namespace ImeTip {
             // 同一行快速打字時 0 次 GetPixel，確保底線 <1ms 緊貼閃爍游標！
             bool needSample = _needsColorRefresh || !wasShown || focusHwnd != _lastColorHwnd || Math.Abs(y - _lastColorY) > 6;
             _needsColorRefresh = false;
-            if (!USE_SQUARE_STYLE && needSample) {
+            if (!UseSquareStyle && needSample) {
                 _lastColorHwnd = focusHwnd;
                 _lastColorY = y;
                 ApplyRenderedColor(PickContrastShade(x, y, prevX, prevY, wasShown));
@@ -515,13 +520,17 @@ namespace ImeTip {
         private static readonly Guid IID_TextPattern2 = new Guid("506A921A-FCC9-409F-B23B-37EB74106872");
         private const int UIA_TextPatternId  = 10014;
         private const int UIA_TextPattern2Id = 10024;
-        // 黃／藍／紅高區分度三原色（各自飽和清晰，黃紅絕不混淆）
-        private static readonly Color ColorChinese    = Color.FromArgb(250, 204, 21);   // 中文：鮮明金黃 #FACC15
-        private static readonly Color ColorChineseAlt = Color.FromArgb(161, 98, 7);     // 深琥珀 #A16207
-        private static readonly Color ColorEnglish    = Color.FromArgb(92, 194, 255);   // 英文：亮天藍 #5CC2FF
-        private static readonly Color ColorEnglishAlt = Color.FromArgb(14, 98, 168);    // 深藍 #0E62A8
-        private static readonly Color ColorCaps       = Color.FromArgb(244, 63, 94);    // 大寫：鮮明玫瑰紅 #F43F5E
-        private static readonly Color ColorCapsAlt    = Color.FromArgb(159, 18, 57);    // 深紅 #9F1239
+        // 黃／藍／紅高區分度三原色（索引對應 ImeState：0=English, 1=Chinese, 2=Caps）
+        private static readonly Color[] PaletteBase = {
+            Color.FromArgb(92, 194, 255),  // 英文：亮天藍 #5CC2FF
+            Color.FromArgb(250, 204, 21),  // 中文：鮮明金黃 #FACC15
+            Color.FromArgb(244, 63, 94)    // 大寫：鮮明玫瑰紅 #F43F5E
+        };
+        private static readonly Color[] PaletteAlt = {
+            Color.FromArgb(14, 98, 168),   // 深藍 #0E62A8
+            Color.FromArgb(161, 98, 7),    // 深琥珀 #A16207
+            Color.FromArgb(159, 18, 57)    // 深紅 #9F1239
+        };
 
         private readonly NotifyIcon _tray;
         private readonly CaretBarForm _bar;
@@ -530,8 +539,8 @@ namespace ImeTip {
         private Native.IUIAutomation _uia;
         private IntPtr _winEventHook = IntPtr.Zero;
         private IntPtr _fallbackHIcon = IntPtr.Zero;
-        private IntPtr _curChineseDark = IntPtr.Zero, _curEnglishDark = IntPtr.Zero, _curCapsDark = IntPtr.Zero;
-        private IntPtr _curChineseLight = IntPtr.Zero, _curEnglishLight = IntPtr.Zero, _curCapsLight = IntPtr.Zero;
+        private readonly IntPtr[] _curDark = new IntPtr[3];
+        private readonly IntPtr[] _curLight = new IntPtr[3];
         private ImeState? _lastState = null;
         private ImeState? _appliedCursorState = null;
         private bool _appliedCursorDarkBg = true;
@@ -555,12 +564,10 @@ namespace ImeTip {
         public AppContext() {
             CursorRecolor.CaptureNativeIBeam();
             Color darkOutline = Color.FromArgb(30, 30, 30); // 中性深灰 #1E1E1E（貼合深色編輯器底色，不顯黑邊又防縮放變細）
-            _curChineseDark  = CursorRecolor.CreateColoredIBeam(ColorChinese, darkOutline);
-            _curEnglishDark  = CursorRecolor.CreateColoredIBeam(ColorEnglish, darkOutline);
-            _curCapsDark     = CursorRecolor.CreateColoredIBeam(ColorCaps, darkOutline);
-            _curChineseLight = CursorRecolor.CreateColoredIBeam(ColorChinese, Color.Empty); // 淺色視窗無外框（純 1px）
-            _curEnglishLight = CursorRecolor.CreateColoredIBeam(ColorEnglish, Color.Empty);
-            _curCapsLight    = CursorRecolor.CreateColoredIBeam(ColorCaps, Color.Empty);
+            for (int i = 0; i < 3; i++) {
+                _curDark[i]  = CursorRecolor.CreateColoredIBeam(PaletteBase[i], darkOutline);
+                _curLight[i] = CursorRecolor.CreateColoredIBeam(PaletteBase[i], Color.Empty); // 淺色視窗無外框（純 1px）
+            }
 
             _bar = new CaretBarForm();
 
@@ -635,41 +642,30 @@ namespace ImeTip {
             // 只在「同一個視窗切換分頁（標題改變）」時啟動殘影過濾；換到全新視窗時不誤殺預設聚焦的輸入框
             string fgTitle = GetWindowTitle(fg);
             bool fgChanged = (fg != _lastFgHwnd);
-            if (fgChanged) {
+            bool titleChanged = !fgChanged && (fgTitle != _lastFgTitle);
+            if (fgChanged || titleChanged) {
                 _lastFgHwnd = fg;
                 _lastFgTitle = fgTitle;
-                _lastFgProc = GetProcessName(pid);
                 _fallbackUnlocked = false;
                 _noCaretSince = 0;
-                _hasStaleGuard = false;
                 _lastUiaValid = false;
                 _lastUiaTick = 0;
                 _bar.HideBar();
-            } else if (fgTitle != _lastFgTitle) {
-                _lastFgTitle = fgTitle;
-                _fallbackUnlocked = false;
-                _noCaretSince = 0;
-                _lastUiaValid = false;
-                _lastUiaTick = 0;
-                if (_prevCx != int.MinValue) {
+                if (fgChanged) {
+                    _lastFgProc = GetProcessName(pid);
+                    _hasStaleGuard = false;
+                } else if (_prevCx != int.MinValue) {
                     _staleX = _prevCx;
                     _staleY = _prevCy;
                     _hasStaleGuard = true;
                 }
-                _bar.HideBar();
             }
 
             bool userToggledIme = false;
             if (!_lastState.HasValue || state != _lastState.Value) {
-                userToggledIme = _lastState.HasValue && !fgChanged;
+                userToggledIme = _lastState.HasValue && !fgChanged && !titleChanged;
                 _lastState = state;
-                if (state == ImeState.Caps) {
-                    _bar.SetPalette(ColorCaps, ColorCapsAlt);
-                } else if (state == ImeState.Chinese) {
-                    _bar.SetPalette(ColorChinese, ColorChineseAlt);
-                } else {
-                    _bar.SetPalette(ColorEnglish, ColorEnglishAlt);
-                }
+                _bar.SetPalette(PaletteBase[(int)state], PaletteAlt[(int)state]);
             }
 
             int cx, cBottom;
@@ -720,15 +716,21 @@ namespace ImeTip {
             if (!string.IsNullOrEmpty(procName)) _caretApps.Add(procName);
         }
 
+        // 以 PROCESS_QUERY_LIMITED_INFORMATION 取得執行檔名（一般權限亦可跨權限讀取系統管理員視窗）
         private static string GetProcessName(uint pid) {
             if (pid == 0) return "";
+            IntPtr hProc = Native.OpenProcess(Native.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (hProc == IntPtr.Zero) return "";
             try {
-                using (Process p = Process.GetProcessById((int)pid)) {
-                    return p.ProcessName ?? "";
-                }
+                var sb = new StringBuilder(260);
+                int len = sb.Capacity;
+                if (Native.QueryFullProcessImageName(hProc, 0, sb, ref len) && len > 0)
+                    return Path.GetFileNameWithoutExtension(sb.ToString(0, len)) ?? "";
             } catch {
-                return "";
+            } finally {
+                Native.CloseHandle(hProc);
             }
+            return "";
         }
 
         // 連續 250ms 抓不到文字游標才啟用三色 I-Beam 備援（破例解鎖時立即生效）；切換視窗時取樣一次視窗底色明暗決定深/淺外框
@@ -749,17 +751,7 @@ namespace ImeTip {
             }
 
             if (!_appliedCursorState.HasValue || _appliedCursorState.Value != state || _appliedCursorDarkBg != _fgIsDarkBg) {
-                IntPtr hCur;
-                if (_fgIsDarkBg) {
-                    hCur = (state == ImeState.Caps) ? _curCapsDark
-                         : (state == ImeState.Chinese) ? _curChineseDark
-                         : _curEnglishDark;
-                } else {
-                    hCur = (state == ImeState.Caps) ? _curCapsLight
-                         : (state == ImeState.Chinese) ? _curChineseLight
-                         : _curEnglishLight;
-                }
-                CursorRecolor.ApplyCursor(hCur);
+                CursorRecolor.ApplyCursor((_fgIsDarkBg ? _curDark : _curLight)[(int)state]);
                 _appliedCursorState = state;
                 _appliedCursorDarkBg = _fgIsDarkBg;
             }
@@ -802,9 +794,13 @@ namespace ImeTip {
         }
 
         private static string GetWindowTitle(IntPtr hwnd) {
-            var sb = new System.Text.StringBuilder(256);
+            var sb = new StringBuilder(256);
             Native.GetWindowText(hwnd, sb, sb.Capacity);
             return sb.ToString();
+        }
+
+        private static bool IsInsideFg(bool hasFgRect, ref Native.RECT fgRect, int x, int y) {
+            return !hasFgRect || (x >= fgRect.Left && x <= fgRect.Right && y >= fgRect.Top && y <= fgRect.Bottom);
         }
 
         private static ImeState DetectImeState(IntPtr hwnd, uint tid) {
@@ -852,7 +848,7 @@ namespace ImeTip {
 
                         int sx = origin.X + (int)Math.Round(gti.rcCaret.Left * ratio);
                         int sy = origin.Y + (int)Math.Round(gti.rcCaret.Bottom * ratio);
-                        if (!hasFgRect || (sx >= fgRect.Left && sx <= fgRect.Right && sy >= fgRect.Top && sy <= fgRect.Bottom)) {
+                        if (IsInsideFg(hasFgRect, ref fgRect, sx, sy)) {
                             x = sx;
                             bottom = sy;
                             return true;
@@ -882,7 +878,7 @@ namespace ImeTip {
 
                     if (visible && h > 0 && h < 300 && (left != 0 || top != 0)) {
                         int btm = top + h;
-                        if (!hasFgRect || (left >= fgRect.Left && left <= fgRect.Right && btm >= fgRect.Top && btm <= fgRect.Bottom)) {
+                        if (IsInsideFg(hasFgRect, ref fgRect, left, btm)) {
                             x = left;
                             bottom = btm;
                             return true;
@@ -951,7 +947,7 @@ namespace ImeTip {
                 if (height > 0 && height < 300) {
                     int rx = (int)Math.Round(expanded ? left : (left + width));
                     int rb = (int)Math.Round(top + height);
-                    if (!hasFgRect || (rx >= fgRect.Left && rx <= fgRect.Right && rb >= fgRect.Top && rb <= fgRect.Bottom)) {
+                    if (IsInsideFg(hasFgRect, ref fgRect, rx, rb)) {
                         x = rx;
                         bottom = rb;
                         return true;
@@ -976,7 +972,7 @@ namespace ImeTip {
             using (var bmp = new Bitmap(16, 16))
             using (var g = Graphics.FromImage(bmp)) {
                 g.Clear(Color.Transparent);
-                using (var b = new SolidBrush(ColorEnglish))
+                using (var b = new SolidBrush(PaletteBase[(int)ImeState.English]))
                     g.FillRectangle(b, 2, 2, 12, 12);
                 _fallbackHIcon = bmp.GetHicon();
                 return Icon.FromHandle(_fallbackHIcon);
@@ -992,12 +988,10 @@ namespace ImeTip {
             _bar.HideBar();
             _bar.Dispose();
             CursorRecolor.RestoreAndDispose();
-            if (_curChineseDark != IntPtr.Zero)  { Native.DestroyIcon(_curChineseDark);  _curChineseDark = IntPtr.Zero; }
-            if (_curEnglishDark != IntPtr.Zero)  { Native.DestroyIcon(_curEnglishDark);  _curEnglishDark = IntPtr.Zero; }
-            if (_curCapsDark != IntPtr.Zero)     { Native.DestroyIcon(_curCapsDark);     _curCapsDark = IntPtr.Zero; }
-            if (_curChineseLight != IntPtr.Zero) { Native.DestroyIcon(_curChineseLight); _curChineseLight = IntPtr.Zero; }
-            if (_curEnglishLight != IntPtr.Zero) { Native.DestroyIcon(_curEnglishLight); _curEnglishLight = IntPtr.Zero; }
-            if (_curCapsLight != IntPtr.Zero)    { Native.DestroyIcon(_curCapsLight);    _curCapsLight = IntPtr.Zero; }
+            for (int i = 0; i < 3; i++) {
+                if (_curDark[i]  != IntPtr.Zero) { Native.DestroyIcon(_curDark[i]);  _curDark[i]  = IntPtr.Zero; }
+                if (_curLight[i] != IntPtr.Zero) { Native.DestroyIcon(_curLight[i]); _curLight[i] = IntPtr.Zero; }
+            }
             _tray.Visible = false;
             _tray.Dispose();
             if (_fallbackHIcon != IntPtr.Zero) { Native.DestroyIcon(_fallbackHIcon); _fallbackHIcon = IntPtr.Zero; }
