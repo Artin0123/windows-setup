@@ -528,6 +528,7 @@ namespace ImeTip {
         private const int UIA_TextPatternId  = 10014;
         private const int UIA_TextPattern2Id = 10024;
         private const int UIA_ControlTypePropertyId = 30003;
+        private const int UIA_ValueIsReadOnlyPropertyId = 30046;
         private const int UIA_EditControlTypeId = 50004;
         // 橘／藍／紫雙階自適應三色（索引對應 ImeState：0=English, 1=Chinese, 2=Caps）
         private static readonly Color[] PaletteDarkBg = {
@@ -942,15 +943,29 @@ namespace ImeTip {
             return false;
         }
 
-        // 檢查 UIA 目前聚焦元件是否為標準輸入框（Edit），用於放行開新分頁自動聚焦網址列而不放行網頁殘影
+        // 檢查 UIA 元件是否為可編輯的 Edit 控制項（排除網頁文章 Document / Text 及唯讀欄位）
+        private static bool IsEditableEditControl(Native.IUIAutomationElement el) {
+            if (el == null) return false;
+            try {
+                object ct;
+                if (el.GetCurrentPropertyValue(UIA_ControlTypePropertyId, out ct) != 0 || !(ct is int) || (int)ct != UIA_EditControlTypeId)
+                    return false;
+                object ro;
+                if (el.GetCurrentPropertyValue(UIA_ValueIsReadOnlyPropertyId, out ro) == 0 && ro is bool && (bool)ro)
+                    return false;
+                return true;
+            } catch {
+                return false;
+            }
+        }
+
+        // 檢查 UIA 目前聚焦元件是否為標準可編輯輸入框（Edit），用於放行開新分頁自動聚焦網址列而不放行網頁殘影
         private bool IsFocusedElementEdit() {
             if (_uia == null) return false;
             Native.IUIAutomationElement focused = null;
             try {
                 if (_uia.GetFocusedElement(out focused) != 0 || focused == null) return false;
-                object val;
-                if (focused.GetCurrentPropertyValue(UIA_ControlTypePropertyId, out val) == 0 && val is int)
-                    return (int)val == UIA_EditControlTypeId;
+                return IsEditableEditControl(focused);
             } catch {
             } finally {
                 if (focused != null) Marshal.ReleaseComObject(focused);
@@ -967,16 +982,22 @@ namespace ImeTip {
             try {
                 if (_uia.GetFocusedElement(out focused) != 0 || focused == null) return false;
 
-                // 優先嘗試 TextPattern2.GetCaretRange（Windows Terminal、Win11 記事本等現代元件）
+                // 優先嘗試 TextPattern2.GetCaretRange（Windows Terminal、Win11 記事本等現代元件），
+                // 僅在 isActive != 0（游標確實處於可輸入活躍狀態）時採信
                 Guid iid2 = IID_TextPattern2;
                 if (focused.GetCurrentPatternAs(UIA_TextPattern2Id, ref iid2, out patObj) == 0 && patObj != null) {
                     var tp2 = patObj as Native.IUIAutomationTextPattern2;
-                    int isActive;
-                    if (tp2 != null) tp2.GetCaretRange(out isActive, out range);
+                    int isActive = 0;
+                    if (tp2 != null && tp2.GetCaretRange(out isActive, out range) == 0 && isActive == 0 && range != null) {
+                        Marshal.ReleaseComObject(range);
+                        range = null;
+                    }
                 }
 
-                // 若無 CaretRange，退回 TextPattern.GetSelection（預設全選聚焦的網址列/搜尋框）
+                // 若無活躍 CaretRange，僅針對「非唯讀 Edit 輸入框」退回 TextPattern.GetSelection
+                //（支援預設全選聚焦的網址列/搜尋框，同時過濾掉網頁文章與唯讀文字的滑鼠反白選取）
                 if (range == null) {
+                    if (!IsEditableEditControl(focused)) return false;
                     if (patObj != null) { Marshal.ReleaseComObject(patObj); patObj = null; }
                     Guid iid1 = IID_TextPattern;
                     if (focused.GetCurrentPatternAs(UIA_TextPatternId, ref iid1, out patObj) != 0 || patObj == null) return false;
