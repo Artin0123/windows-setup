@@ -5,13 +5,15 @@
 #     irm https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/main/install-tools.ps1 | iex
 #
 # 流程：
-#   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd 編譯成 exe
-#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.ahk 編譯為 launcher.exe 並註冊開機排程，及 rclone-operator、usnfind、media-downloader、viewexif、agy-switch、rc、scroll-fix 含執行期檔案）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
-#   3. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
-#   4. 委派外部專案 Artin0123/airasr 的 client/build.ps1 編譯安裝到 %USERPROFILE%\uwu\portable-tools\airasr
+#   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd / ahk2exe.cs 編譯成 exe
+#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.exe、smart-robocopy.exe、ime-tip.exe，及 rclone-operator、usnfind、media-downloader、viewexif、agy-switch、rc、scroll-fix 含執行期檔案）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
+#   3. 下載第三方免安裝工具至 %USERPROFILE%\uwu\portable-tools（jarfix.exe、Argus、ZoomIt64.exe）
+#   4. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
+#   5. 委派外部專案 Artin0123/airasr 的 client/build.ps1 編譯安裝到 %USERPROFILE%\uwu\portable-tools\airasr
+#   6. 註冊一般權限開機排程：Rclone-Startup（launcher.exe）、Smart-Robocopy（smart-robocopy.exe）、Ime-Tip（ime-tip.exe）
 #
 # 選用環境變數：
-#   INSTALL_STEPS   只跑部分步驟，逗號分隔：build,codex-proxy,airasr,task（預設全部）
+#   INSTALL_STEPS   只跑部分步驟，逗號分隔：build,portable,codex-proxy,airasr,task（預設全部）
 #   INSTALL_BRANCH  windows-setup 分支名稱（預設 main）
 #   CODEX_BRANCH    key-dove 分支名稱（預設 master）
 #   AIRASR_BRANCH   airasr 分支名稱（預設 master）
@@ -28,7 +30,7 @@ function Invoke-InstallTools {
     $branch    = $branchRaw
     $baseUrl   = "https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/$branch"
     $stepsRaw  = if ($env:INSTALL_STEPS) { $env:INSTALL_STEPS } elseif ($env:SETUP_STEPS) { $env:SETUP_STEPS } else { '' }
-    $steps     = if ($stepsRaw) { $stepsRaw -split '[,\s]+' | Where-Object { $_ } } else { @('build', 'codex-proxy', 'airasr', 'task') }
+    $steps     = if ($stepsRaw) { $stepsRaw -split '[,\s]+' | Where-Object { $_ } } else { @('build', 'portable', 'codex-proxy', 'airasr', 'task') }
 
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
@@ -86,7 +88,7 @@ function Invoke-InstallTools {
 
     # ---------------------------------------------------------------- 1 + 2. 編譯並搬移
     if ($steps -contains 'build') {
-        Write-Host '=== [1/4] 下載原始碼、生成圖示並編譯搬移 ===' -ForegroundColor Cyan
+        Write-Host '=== [1/5] 下載原始碼、生成圖示並編譯搬移 ===' -ForegroundColor Cyan
 
         $repoZip     = Join-Path $work 'windows-setup.zip'
         $repoExtract = Join-Path $work 'windows-setup-extract'
@@ -115,6 +117,7 @@ function Invoke-InstallTools {
         $targets = @(
             @{ Cs = @('rclone-operator\rclone-operator.cs', 'rclone-operator\rclone-core.cs', 'rclone-operator\rclone-native.cs'); Target = ''; Exes = @('rclone-transfer.exe', 'rclone-delete.exe'); Dest = (Join-Path $portableDir 'rclone-operator'); CopyPy = $false },
             @{ Cs = @('usnfind\usnfind.cs', 'usnfind\usnfind-index.cs', 'usnfind\usnfind-ntfs.cs', 'usnfind\usnfind-native.cs'); Target = ''; Exes = @('usnfind.exe'); Dest = (Join-Path $portableDir 'usnfind'); CopyPy = $false },
+            @{ Cs = @('ime-tip\ime-tip.cs');                   Target = '';       Exes = @('ime-tip.exe');                            Dest = $portableDir;                               CopyPy = $false; StopBeforeMove = $true },
             @{ Cs = @('media-downloader\media-downloader.cs'); Target = '';       Exes = @('media-downloader.exe');                   Dest = (Join-Path $portableDir 'media-downloader'); CopyPy = $true },
             @{ Cs = @('viewexif\viewexif.cs');                 Target = '';       Exes = @('viewexif.exe');                           Dest = (Join-Path $portableDir 'viewexif');         CopyPy = $true },
             @{ Cs = @('agy-switch\agy-switch.cs');             Target = '';       Exes = @('agy-switch.exe');                         Dest = (Join-Path $portableDir 'agy-switch');       CopyPy = $true },
@@ -133,6 +136,11 @@ function Invoke-InstallTools {
             $srcDir = Split-Path $csPaths[0] -Parent
             foreach ($exe in $t.Exes) {
                 if (-not (Test-Path (Join-Path $srcDir $exe))) { throw "編譯後找不到：$exe" }
+                if ($t.StopBeforeMove) {
+                    $procName = [IO.Path]::GetFileNameWithoutExtension($exe)
+                    Get-Process -Name $procName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                    Start-Sleep -Milliseconds 200
+                }
             }
             Move-Exes -Exes $t.Exes -SrcDir $srcDir -DestDir $t.Dest
 
@@ -149,24 +157,43 @@ function Invoke-InstallTools {
             }
         }
 
-        # 透過獨立建置工具 ahk2exe.cs 將 launcher.ahk 打包為單檔 launcher.exe
-        $launcherSrc = Join-Path $repoDir 'launcher.ahk'
-        $ahk2exeCs   = Join-Path $repoDir 'ahk2exe.cs'
-        if ((Test-Path $launcherSrc) -and (Test-Path $ahk2exeCs)) {
-            Write-Host '-> ahk2exe.cs + launcher.ahk（打包為 launcher.exe）' -ForegroundColor Yellow
+        # 透過獨立建置工具 ahk2exe.cs 將 AHK v2 腳本打包為單檔 exe
+        $ahkTargets = @(
+            @{ Src = 'launcher.ahk';                       Exe = 'launcher.exe';       Icon = '';                                  StopBeforeMove = $false },
+            @{ Src = 'smart-robocopy\smart-robocopy.ahk';  Exe = 'smart-robocopy.exe'; Icon = 'smart-robocopy\smart-robocopy.ico'; StopBeforeMove = $true  }
+        )
+        $ahk2exeCs = Join-Path $repoDir 'ahk2exe.cs'
+        if (Test-Path $ahk2exeCs) {
+            Write-Host '-> ahk2exe.cs（打包 AHK v2 腳本為單檔 exe）' -ForegroundColor Yellow
             & $cscBuild /nopause exe $ahk2exeCs | Out-Host
             $ahk2exeExe = Join-Path $repoDir 'ahk2exe.exe'
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path $ahk2exeExe)) {
-                Write-Host '  [失敗] 編譯 ahk2exe.cs 失敗，略過打包 launcher.exe' -ForegroundColor Red
+                Write-Host '  [失敗] 編譯 ahk2exe.cs 失敗，略過打包 AHK exe' -ForegroundColor Red
             } else {
-                $launcherOut = Join-Path $buildDir 'launcher.exe'
-                & $ahk2exeExe $launcherSrc $launcherOut | Out-Host
-                if ($LASTEXITCODE -eq 0) {
-                    Move-Exes -Exes @('launcher.exe') -SrcDir $buildDir -DestDir $portableDir
-                } elseif ($LASTEXITCODE -eq 2) {
-                    Write-Host '  [略過] 找不到 AutoHotkey v2（AutoHotkey64.exe），略過編譯 launcher.exe' -ForegroundColor Yellow
-                } else {
-                    Write-Host "  [失敗] 打包 launcher.exe 失敗（exit $LASTEXITCODE）" -ForegroundColor Red
+                foreach ($a in $ahkTargets) {
+                    $ahkSrc = Join-Path $repoDir $a.Src
+                    if (-not (Test-Path $ahkSrc)) { continue }
+                    Write-Host "-> $($a.Src)（打包為 $($a.Exe)）" -ForegroundColor Yellow
+                    $ahkOut  = Join-Path $buildDir $a.Exe
+                    $ahkArgs = @($ahkSrc, $ahkOut)
+                    if ($a.Icon) {
+                        $icoPath = Join-Path $repoDir $a.Icon
+                        if (Test-Path $icoPath) { $ahkArgs += @('--icon', $icoPath) }
+                    }
+                    & $ahk2exeExe @ahkArgs | Out-Host
+                    if ($LASTEXITCODE -eq 0) {
+                        if ($a.StopBeforeMove) {
+                            $procName = [IO.Path]::GetFileNameWithoutExtension($a.Exe)
+                            Get-Process -Name $procName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+                            Start-Sleep -Milliseconds 200
+                        }
+                        Move-Exes -Exes @($a.Exe) -SrcDir $buildDir -DestDir $portableDir
+                    } elseif ($LASTEXITCODE -eq 2) {
+                        Write-Host "  [略過] 找不到 AutoHotkey v2（AutoHotkey64.exe），略過編譯 $($a.Exe)" -ForegroundColor Yellow
+                        break
+                    } else {
+                        Write-Host "  [失敗] 打包 $($a.Exe) 失敗（exit $LASTEXITCODE）" -ForegroundColor Red
+                    }
                 }
             }
         }
@@ -204,9 +231,63 @@ function Invoke-InstallTools {
         }
     }
 
+    # ---------------------------------------------------------------- 第三方免安裝工具
+    if ($steps -contains 'portable') {
+        Write-Host '=== [2/5] 第三方免安裝工具 ===' -ForegroundColor Cyan
+        New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
+
+        # 1. jarfix.exe
+        try {
+            $jarfixOut = Join-Path $portableDir 'jarfix.exe'
+            Write-Host '-> jarfix.exe' -ForegroundColor Yellow
+            Invoke-WebRequest -Uri 'https://johann.loefflmann.net/downloads/jarfix.exe' -OutFile $jarfixOut -UseBasicParsing
+            Write-Host "  [OK] $jarfixOut" -ForegroundColor Green
+        } catch {
+            Write-Host "  [略過] jarfix.exe 下載失敗：$($_.Exception.Message)" -ForegroundColor Yellow
+        }
+
+        # 2. Argus（從官網下載頁動態抓最新免安裝 x64 直連，保留原檔名並清除舊版）
+        try {
+            Write-Host '-> Argus（查詢最新免安裝 x64 版本）' -ForegroundColor Yellow
+            $argusHtml = (Invoke-WebRequest -Uri 'https://argustask.com/zh-TW/download/' -UseBasicParsing).Content
+            $argusUrl  = [regex]::Matches($argusHtml, 'https://dl\.argustask\.com/[^"''\\\s]+_x64\.exe') |
+                         ForEach-Object { $_.Value } |
+                         Where-Object { $_ -notlike '*-setup.exe' } |
+                         Select-Object -First 1
+            if (-not $argusUrl) { throw '找不到免安裝 x64 下載連結' }
+            $argusName = [IO.Path]::GetFileName(([Uri]$argusUrl).AbsolutePath)
+            $argusTmp  = Join-Path $work $argusName
+            $argusOut  = Join-Path $portableDir $argusName
+            Write-Host "   $argusUrl" -ForegroundColor DarkGray
+            Invoke-WebRequest -Uri $argusUrl -OutFile $argusTmp -UseBasicParsing
+            Get-ChildItem $portableDir -Filter 'Argus*_x64.exe' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            Remove-Item (Join-Path $portableDir 'Argus.exe') -Force -ErrorAction SilentlyContinue
+            Move-Item $argusTmp $argusOut -Force
+            Write-Host "  [OK] $argusOut" -ForegroundColor Green
+        } catch {
+            Write-Host "  [略過] Argus 下載失敗：$($_.Exception.Message)" -ForegroundColor Yellow
+        }
+
+        # 3. ZoomIt（下載 ZoomIt.zip 並解壓 ZoomIt64.exe 至 portable-tools 根路徑）
+        try {
+            Write-Host '-> ZoomIt.zip（解壓 ZoomIt64.exe）' -ForegroundColor Yellow
+            $zoomZip = Join-Path $work 'ZoomIt.zip'
+            $zoomExt = Join-Path $work 'ZoomIt-extract'
+            Invoke-WebRequest -Uri 'https://download.sysinternals.com/files/ZoomIt.zip' -OutFile $zoomZip -UseBasicParsing
+            Expand-Archive -Path $zoomZip -DestinationPath $zoomExt -Force
+            $zoom64 = Join-Path $zoomExt 'ZoomIt64.exe'
+            if (-not (Test-Path $zoom64)) { throw '壓縮檔中找不到 ZoomIt64.exe' }
+            $zoomOut = Join-Path $portableDir 'ZoomIt64.exe'
+            Copy-Item $zoom64 $zoomOut -Force
+            Write-Host "  [OK] $zoomOut" -ForegroundColor Green
+        } catch {
+            Write-Host "  [略過] ZoomIt 下載失敗：$($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+
     # ---------------------------------------------------------------- codex-proxy（外部專案：Artin0123/key-dove）
     if ($steps -contains 'codex-proxy') {
-        Write-Host '=== [2/4] codex-proxy ===' -ForegroundColor Cyan
+        Write-Host '=== [3/5] codex-proxy ===' -ForegroundColor Cyan
         New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
         Push-Location $portableDir
         try {
@@ -223,7 +304,7 @@ function Invoke-InstallTools {
 
     # ---------------------------------------------------------------- airasr（外部專案：Artin0123/airasr）
     if ($steps -contains 'airasr') {
-        Write-Host '=== [3/4] airasr ===' -ForegroundColor Cyan
+        Write-Host '=== [4/5] airasr ===' -ForegroundColor Cyan
         New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
         Push-Location $portableDir
         try {
@@ -238,24 +319,32 @@ function Invoke-InstallTools {
         }
     }
 
-    # ---------------------------------------------------------------- launcher 開機排程
+    # ---------------------------------------------------------------- 開機排程
     if ($steps -contains 'task') {
-        Write-Host '=== [4/4] launcher 開機排程 ===' -ForegroundColor Cyan
-        $launcher = Join-Path $portableDir 'launcher.exe'
-        if (Test-Path $launcher) {
-            try {
-                $user      = "$env:USERDOMAIN\$env:USERNAME"
-                $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-                $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $user
-                $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
-                $action    = New-ScheduledTaskAction -Execute $launcher
-                Register-ScheduledTask -TaskName 'Rclone-Startup' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-                Write-Host '  [OK] 已註冊開機排程 Rclone-Startup' -ForegroundColor Green
-            } catch {
-                Write-Host "  [失敗] 註冊排程：$($_.Exception.Message)" -ForegroundColor Red
+        Write-Host '=== [5/5] 開機排程 ===' -ForegroundColor Cyan
+        $user      = "$env:USERDOMAIN\$env:USERNAME"
+        $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+        $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $user
+        $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+
+        $tasks = @(
+            @{ Name = 'Rclone-Startup'; Exe = 'launcher.exe' },
+            @{ Name = 'Smart-Robocopy'; Exe = 'smart-robocopy.exe' },
+            @{ Name = 'Ime-Tip';        Exe = 'ime-tip.exe' }
+        )
+        foreach ($tk in $tasks) {
+            $exePath = Join-Path $portableDir $tk.Exe
+            if (Test-Path $exePath) {
+                try {
+                    $action = New-ScheduledTaskAction -Execute $exePath
+                    Register-ScheduledTask -TaskName $tk.Name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+                    Write-Host "  [OK] 已註冊開機排程 $($tk.Name)" -ForegroundColor Green
+                } catch {
+                    Write-Host "  [失敗] 註冊排程 $($tk.Name)：$($_.Exception.Message)" -ForegroundColor Red
+                }
+            } else {
+                Write-Host "  [略過] 找不到 $exePath，未註冊排程（若尚未安裝 AutoHotkey v2，安裝後再重新執行即可）" -ForegroundColor Yellow
             }
-        } else {
-            Write-Host "  [略過] 找不到 $launcher，未註冊排程（若尚未安裝 AutoHotkey v2，安裝後再重新執行即可）" -ForegroundColor Yellow
         }
     }
 

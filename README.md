@@ -19,15 +19,17 @@
 | `agy-switch/`       | Antigravity (`agy`) 帳號切換器 GUI | `python`                                    | 免 venv、支援瀏覽器 OAuth（PKCE）、檔案匯入與 5h／7d 雙池額度查詢 |
 | `scroll-fix/`       | 滑鼠滾輪防回彈托盤工具             | `AutoHotkey v2`                             | 雙擊 `scroll-fix.ahk` 手動啟動；設定檔 `.ini` 與可選日誌 `.log` 存放於同目錄 |
 | `usnfind/`          | 免提權 NTFS 即時檔案搜尋工具       | 無（純 `.NET Framework 4.x` 原生執行檔）    | `FileIdBothDirectoryInfo` 全量掃描 ＋ 免權限 USN 追補；支援檔案總管右鍵選單與 `"路徑" 關鍵字` 搜尋 |
+| `smart-robocopy/`   | 檔案總管智慧分流複製工具           | `AutoHotkey v2`（僅打包時需要）             | 超過 10 檔改用 `robocopy`，其餘走原生；編譯為單檔 `smart-robocopy.exe` 並註冊開機排程 |
+| `ime-tip/`          | 極簡輸入法狀態底線提示             | 無（純 `.NET Framework 4.x` 原生執行檔）    | 黃／藍／紅三態底線＋無底線自動切換三色游標；編譯為單檔 `ime-tip.exe` 並註冊開機排程 |
 
 ### 建置與系統腳本
 
 - **`csc-build.cmd`**：免安裝 VS 的 `.NET Framework 4.x` (`csc.exe`) 編譯包裝腳本，會自動偵測並嵌入同名 `.ico`。
 - **`svg2ico.cs`**：將 `.svg` 批次轉為多尺寸 Windows `.ico`（16～256 px）。
-- **`ahk2exe.cs`**：獨立建置工具，自動偵測 AutoHotkey v2 並透過 Win32 Resource API 將 `.ahk` 腳本打包為單檔 `.exe`（免安裝官方 Ahk2Exe）。
-- **`launcher.ahk`**：無黑窗開機啟動腳本（`install-tools.ps1` 會透過 `ahk2exe.cs` 打包為單檔 `launcher.exe` 並註冊開機排程），自動偵測 Scoop 路徑並掛載 `rclone`。
+- **`ahk2exe.cs`**：獨立建置工具，自動偵測 AutoHotkey v2 並透過 Win32 Resource API 將 `.ahk` 腳本打包為單檔 `.exe`（支援 `--icon <icon.ico>` 嵌入自訂圖示，免安裝官方 Ahk2Exe）。
+- **`launcher.ahk`**：無黑窗開機啟動腳本（`install-tools.ps1` 會透過 `ahk2exe.cs` 打包為單檔 `launcher.exe` 並註冊開機排程 `Rclone-Startup`），自動偵測 Scoop 路徑並掛載 `rclone`。
 - **`ffmpeg.cs`**：借用 Scoop 底下 `kdenlive` 內附 `ffmpeg.exe` 的 shim。
-- **`install-tools.ps1`**：個人用一鍵編譯、產生圖示、部署各工具（含 `rc` 腳本、`rc.exe`／`ffmpeg.exe` shim 與外部 `codex-proxy`、`airasr`）並註冊開機排程 `Rclone-Startup` 的腳本。
+- **`install-tools.ps1`**：個人用一鍵編譯、產生圖示、部署各工具（含 `rc` 腳本、`rc.exe`／`ffmpeg.exe` shim、第三方免安裝工具 `jarfix`／`Argus`／`ZoomIt64`，與外部 `codex-proxy`、`airasr`）並註冊一般權限開機排程（`Rclone-Startup`、`Smart-Robocopy`、`Ime-Tip`）的腳本。
 - **`shell-env.ps1` / `windows-optimize*.ps1`**：終端環境（PowerShell／Git Bash 設定與 venv 自動啟動等）與系統最佳化腳本（`windows-optimize.ps1` 為免管理員使用者設定、`windows-optimize-admin.ps1` 為需提權系統最佳化）。
 
 ---
@@ -44,5 +46,7 @@
    - **viewexif**：`csc-build.cmd viewexif\viewexif.cs`（與 `viewexif\*.py` 放一起）
    - **rclone-operator**：`csc-build.cmd rclone-operator\rclone-operator.cs rclone-operator\rclone-core.cs rclone-operator\rclone-native.cs`
    - **usnfind**：`csc-build.cmd usnfind\usnfind.cs usnfind\usnfind-index.cs usnfind\usnfind-ntfs.cs usnfind\usnfind-native.cs`
+   - **ime-tip**：`csc-build.cmd ime-tip\ime-tip.cs`
+   - **smart-robocopy**：先以 `csc-build.cmd exe ahk2exe.cs` 編譯打包工具，再執行 `ahk2exe.exe smart-robocopy\smart-robocopy.ahk smart-robocopy.exe --icon smart-robocopy\smart-robocopy.ico`
    - **agy-switch**：`csc-build.cmd agy-switch\agy-switch.cs`（與 `agy-switch\*.py` 放一起）
    - **rc**：`csc-build.cmd exe rc\rc.cs` 編譯出 `rc.exe` 轉發 shim（預設轉發到 `%USERPROFILE%\uwu\portable-tools\rc\rc.py`，`install-tools.ps1` 會將其放入 `<scoop>\shims` 並同步 `rc\rc.py` 與 `rc\web\`；若要單獨放到其他路徑，可透過 `RC_SCRIPT` 環境變數指定 `rc.py` 路徑或直接以 `python rc\rc.py` 執行）

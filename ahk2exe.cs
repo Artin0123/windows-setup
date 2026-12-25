@@ -1,7 +1,7 @@
 // ahk2exe.cs - 將 AutoHotkey v2 腳本打包為單檔 exe（透過 Win32 Resource API，免安裝官方 Ahk2Exe）
 // 編譯：csc-build.cmd exe ahk2exe.cs
 // 用法：
-//   ahk2exe.exe <script.ahk> [out.exe] [--base <AutoHotkey64.exe>]
+//   ahk2exe.exe <script.ahk> [out.exe] [--base <AutoHotkey64.exe>] [--icon <icon.ico>]
 //   ahk2exe.exe --find
 // 退出碼：0=成功，2=找不到 AutoHotkey v2，1=其他錯誤
 using System;
@@ -66,7 +66,45 @@ static class Ahk2Exe {
         return null;
     }
 
-    static void Pack(string baseExe, string scriptPath, string outExe) {
+    static void EmbedIcon(IntPtr hUpdate, string icoPath) {
+        var ico = File.ReadAllBytes(icoPath);
+        if (ico.Length < 6 || BitConverter.ToUInt16(ico, 0) != 0 || BitConverter.ToUInt16(ico, 2) != 1)
+            throw new Exception("無效的 .ico 檔案：" + icoPath);
+
+        ushort count = BitConverter.ToUInt16(ico, 4);
+        if (count == 0 || ico.Length < 6 + count * 16)
+            throw new Exception("損毀的 .ico 檔案：" + icoPath);
+
+        // 組裝 RT_GROUP_ICON（標頭 6 bytes + 每筆 GRPICONDIRENTRY 14 bytes）
+        var grp = new byte[6 + count * 14];
+        Array.Copy(ico, 0, grp, 0, 6);
+
+        for (int i = 0; i < count; i++) {
+            int srcOff = 6 + i * 16;
+            int dstOff = 6 + i * 14;
+            int imgSize = (int)BitConverter.ToUInt32(ico, srcOff + 8);
+            int imgOff  = (int)BitConverter.ToUInt32(ico, srcOff + 12);
+            if (imgOff < 0 || imgSize <= 0 || imgOff + imgSize > ico.Length)
+                throw new Exception("無效的 .ico 影像區段");
+
+            ushort iconId = (ushort)(500 + i);
+            var imgData = new byte[imgSize];
+            Array.Copy(ico, imgOff, imgData, 0, imgSize);
+
+            if (!UpdateResource(hUpdate, (IntPtr)3, (IntPtr)iconId, 0x0409, imgData, (uint)imgData.Length))
+                throw new Exception("寫入 RT_ICON 失敗，錯誤碼：" + Marshal.GetLastWin32Error());
+
+            Array.Copy(ico, srcOff, grp, dstOff, 12);
+            grp[dstOff + 12] = (byte)(iconId & 0xFF);
+            grp[dstOff + 13] = (byte)((iconId >> 8) & 0xFF);
+        }
+
+        // AutoHotkey v2 主程式與系統匣預設圖示的 RT_GROUP_ICON 資源 ID 為 159
+        if (!UpdateResource(hUpdate, (IntPtr)14, (IntPtr)159, 0x0409, grp, (uint)grp.Length))
+            throw new Exception("寫入 RT_GROUP_ICON 失敗，錯誤碼：" + Marshal.GetLastWin32Error());
+    }
+
+    static void Pack(string baseExe, string scriptPath, string outExe, string iconPath) {
         var outDir = Path.GetDirectoryName(Path.GetFullPath(outExe));
         if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
 
@@ -81,6 +119,14 @@ static class Ahk2Exe {
         if (!ok) {
             EndUpdateResource(h, true);
             throw new Exception("UpdateResource 失敗，錯誤碼：" + Marshal.GetLastWin32Error());
+        }
+        if (!string.IsNullOrEmpty(iconPath)) {
+            try {
+                EmbedIcon(h, iconPath);
+            } catch {
+                EndUpdateResource(h, true);
+                throw;
+            }
         }
         if (!EndUpdateResource(h, false))
             throw new Exception("EndUpdateResource 失敗，錯誤碼：" + Marshal.GetLastWin32Error());
@@ -97,10 +143,13 @@ static class Ahk2Exe {
         string scriptPath = null;
         string outExe = null;
         string baseExe = null;
+        string iconPath = null;
 
         for (int i = 0; i < args.Length; i++) {
             if (args[i] == "--base" && i + 1 < args.Length) {
                 baseExe = args[++i];
+            } else if (args[i] == "--icon" && i + 1 < args.Length) {
+                iconPath = args[++i];
             } else if (scriptPath == null) {
                 scriptPath = args[i];
             } else if (outExe == null) {
@@ -109,11 +158,15 @@ static class Ahk2Exe {
         }
 
         if (string.IsNullOrEmpty(scriptPath)) {
-            Console.Error.WriteLine("用法：ahk2exe.exe <script.ahk> [out.exe] [--base <AutoHotkey64.exe>]");
+            Console.Error.WriteLine("用法：ahk2exe.exe <script.ahk> [out.exe] [--base <AutoHotkey64.exe>] [--icon <icon.ico>]");
             return 1;
         }
         if (!File.Exists(scriptPath)) {
             Console.Error.WriteLine("找不到腳本：" + scriptPath);
+            return 1;
+        }
+        if (!string.IsNullOrEmpty(iconPath) && !File.Exists(iconPath)) {
+            Console.Error.WriteLine("找不到指定的圖示檔案：" + iconPath);
             return 1;
         }
         if (string.IsNullOrEmpty(outExe)) {
@@ -131,7 +184,7 @@ static class Ahk2Exe {
         }
 
         try {
-            Pack(baseExe, scriptPath, outExe);
+            Pack(baseExe, scriptPath, outExe, iconPath);
             return 0;
         } catch (Exception ex) {
             Console.Error.WriteLine("打包失敗：" + ex.Message);
