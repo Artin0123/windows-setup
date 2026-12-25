@@ -1,4 +1,4 @@
-﻿# windows-optimize-admin.ps1 - 統一系統最佳化腳本 (支援 irm | iex)
+# windows-optimize-admin.ps1 - 統一系統最佳化腳本 (支援 irm | iex)
 # 編碼：必須為 UTF-8 無 BOM（irm | iex 執行時含 BOM 會使第一行註解失效報錯）
 #
 # 最佳化決策五原則：
@@ -14,6 +14,7 @@
 #   - 移至使用者層：輸入法 Ctrl + Space 快捷鍵（移至 windows-optimize.ps1，僅改 HKCU 免管理員權限）
 #   - 避免介面衝突與非預期殘影（原則 1 & 4）：AllowTelemetry（設為 0 會使診斷資料兩選項皆未選，日後在設定頁點選「必要」會互相覆蓋衝突）、DisableWindowsConsumerFeatures（在 LTSC 無消費推廣 App，卻會在開始選單頁出現非預期的「由組織管理」黃字）、
 #     UserFeedbackAllowed（會鎖定 Edge 外觀「自訂工具列」內的意見反應開關並顯示「由組織管理」；純屬主動觸發入口，不涉及背景遙測，故改交手動決定是否隱藏按鈕）、
+#     GenAILocalFoundationalModelSettings（新版 Edge 已在設定頁提供「裝置上的 AI」原生開關，改由手動關閉，避免鎖死介面並顯示「由組織管理」）、
 #     AMD Crash Defender（停用 amdfendr／amdfendrmgr 會使裝置管理員 ROOT\AMDLOG\0000 出現代碼 32 黃色驚嘆號）
 #   - 保留原生不可替代能力（原則 2）：WebClient（+ MRxDAV）、CDPSvc（+ CDPUserSvc）、SSDPSRV（+ upnphost）
 #   - 保持腳本純粹（不介入一般第三方軟體）：Firefox Default Browser Agent 排程（僅保留 Windows 本身、硬體驅動與 Microsoft 生態如 Office）
@@ -75,7 +76,6 @@ $steps = @(
                 DnsOverHttpsTemplates                         = 'https://8lowgtazs2.cloudflare-gateway.com/dns-query{?dns}'
                 SpotlightExperiencesAndRecommendationsEnabled = 0
                 DiagnosticData                                = 0
-                GenAILocalFoundationalModelSettings           = 1
                 SearchbarAllowed                              = 0
                 StandaloneHubsSidebarEnabled                  = 0
             }
