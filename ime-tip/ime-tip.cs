@@ -1,6 +1,8 @@
 // ime-tip.cs - 極簡中英輸入法狀態提示（文字游標旁終端機底線，不動系統滑鼠游標）
 // 編譯：csc-build.cmd /nopause ime-tip\ime-tip.cs
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -542,6 +544,9 @@ namespace ImeTip {
         private int _lastUiaX = 0, _lastUiaBottom = 0;
         private IntPtr _lastFgHwnd = IntPtr.Zero;
         private string _lastFgTitle = "";
+        private string _lastFgProc = "";
+        private bool _fallbackUnlocked = false;
+        private readonly HashSet<string> _caretApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private int _staleX = int.MinValue, _staleY = int.MinValue;
         private bool _hasStaleGuard = false;
         private int _prevCx = int.MinValue, _prevCy = int.MinValue;
@@ -629,15 +634,21 @@ namespace ImeTip {
 
             // 只在「同一個視窗切換分頁（標題改變）」時啟動殘影過濾；換到全新視窗時不誤殺預設聚焦的輸入框
             string fgTitle = GetWindowTitle(fg);
-            if (fg != _lastFgHwnd) {
+            bool fgChanged = (fg != _lastFgHwnd);
+            if (fgChanged) {
                 _lastFgHwnd = fg;
                 _lastFgTitle = fgTitle;
+                _lastFgProc = GetProcessName(pid);
+                _fallbackUnlocked = false;
+                _noCaretSince = 0;
                 _hasStaleGuard = false;
                 _lastUiaValid = false;
                 _lastUiaTick = 0;
                 _bar.HideBar();
             } else if (fgTitle != _lastFgTitle) {
                 _lastFgTitle = fgTitle;
+                _fallbackUnlocked = false;
+                _noCaretSince = 0;
                 _lastUiaValid = false;
                 _lastUiaTick = 0;
                 if (_prevCx != int.MinValue) {
@@ -648,7 +659,9 @@ namespace ImeTip {
                 _bar.HideBar();
             }
 
+            bool userToggledIme = false;
             if (!_lastState.HasValue || state != _lastState.Value) {
+                userToggledIme = _lastState.HasValue && !fgChanged;
                 _lastState = state;
                 if (state == ImeState.Caps) {
                     _bar.SetPalette(ColorCaps, ColorCapsAlt);
@@ -664,11 +677,13 @@ namespace ImeTip {
                 if (_hasStaleGuard) {
                     if (cx == _staleX && cBottom == _staleY) {
                         _bar.HideBar();
-                        EnableCursorFallbackIfNeeded(fg, state);
+                        HandleNoCaret(fg, state, userToggledIme);
                         return;
                     }
                     _hasStaleGuard = false;
                 }
+                MarkCaretSupported(_lastFgProc);
+                _fallbackUnlocked = false;
                 _noCaretSince = 0;
                 DisableCursorFallback();
                 _prevCx = cx;
@@ -677,18 +692,55 @@ namespace ImeTip {
             } else {
                 _hasStaleGuard = false;
                 _bar.HideBar();
-                EnableCursorFallbackIfNeeded(fg, state);
+                HandleNoCaret(fg, state, userToggledIme);
             }
         }
 
-        // 連續 250ms 抓不到文字游標才啟用三色 I-Beam 備援；切換視窗時取樣一次視窗底色明暗決定深/淺外框
-        private void EnableCursorFallbackIfNeeded(IntPtr fgHwnd, ImeState state) {
-            int now = Environment.TickCount;
-            if (_noCaretSince == 0) {
-                _noCaretSince = (now == 0) ? 1 : now;
+        // 無文字游標時的備援策略：
+        // 1. 本次執行期已看過底線的程式（純記憶體學習）：平常維持原生滑鼠游標；僅在使用者主動切換輸入法仍無底線時破例啟用。
+        // 2. 未曾出現過底線的程式（如 winc / Zed）：連續 250ms 無底線即啟用三色 I-Beam 備援。
+        private void HandleNoCaret(IntPtr fgHwnd, ImeState state, bool userToggledIme) {
+            bool isKnownCaretApp = !string.IsNullOrEmpty(_lastFgProc) && _caretApps.Contains(_lastFgProc);
+            if (!isKnownCaretApp) {
+                EnableCursorFallbackIfNeeded(fgHwnd, state, false);
                 return;
             }
-            if (unchecked(now - _noCaretSince) < 250) return;
+
+            if (userToggledIme) _fallbackUnlocked = true;
+
+            if (_fallbackUnlocked) {
+                EnableCursorFallbackIfNeeded(fgHwnd, state, true);
+            } else {
+                _noCaretSince = 0;
+                DisableCursorFallback();
+            }
+        }
+
+        private void MarkCaretSupported(string procName) {
+            if (!string.IsNullOrEmpty(procName)) _caretApps.Add(procName);
+        }
+
+        private static string GetProcessName(uint pid) {
+            if (pid == 0) return "";
+            try {
+                using (Process p = Process.GetProcessById((int)pid)) {
+                    return p.ProcessName ?? "";
+                }
+            } catch {
+                return "";
+            }
+        }
+
+        // 連續 250ms 抓不到文字游標才啟用三色 I-Beam 備援（破例解鎖時立即生效）；切換視窗時取樣一次視窗底色明暗決定深/淺外框
+        private void EnableCursorFallbackIfNeeded(IntPtr fgHwnd, ImeState state, bool immediate) {
+            if (!immediate) {
+                int now = Environment.TickCount;
+                if (_noCaretSince == 0) {
+                    _noCaretSince = (now == 0) ? 1 : now;
+                    return;
+                }
+                if (unchecked(now - _noCaretSince) < 250) return;
+            }
 
             if (fgHwnd != _fgBgSampledHwnd || _lastFgTitle != _fgBgSampledTitle) {
                 _fgBgSampledHwnd = fgHwnd;

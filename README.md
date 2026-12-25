@@ -20,7 +20,7 @@
 | `scroll-fix/`       | 滑鼠滾輪防回彈托盤工具             | `AutoHotkey v2`（僅打包時需要）             | 編譯為單檔 `scroll-fix.exe` 手動啟動；設定檔 `.ini` 與可選日誌 `.log` 存放於同目錄 |
 | `usnfind/`          | 免提權 NTFS 即時檔案搜尋工具       | 無（純 `.NET Framework 4.x` 原生執行檔）    | `FileIdBothDirectoryInfo` 全量掃描 ＋ 免權限 USN 追補；支援檔案總管右鍵選單與 `"路徑" 關鍵字` 搜尋 |
 | `smart-robocopy/`   | 檔案總管智慧分流複製工具           | `AutoHotkey v2`（僅打包時需要）             | 超過 10 檔改用 `robocopy`，其餘走原生；編譯為單檔 `smart-robocopy.exe` 並註冊開機排程 |
-| `ime-tip/`          | 極簡輸入法狀態底線提示             | 無（純 `.NET Framework 4.x` 原生執行檔）    | 黃／藍／紅三態底線＋無底線自動切換三色游標；編譯為單檔 `ime-tip.exe` 並註冊開機排程 |
+| `ime-tip/`          | 極簡輸入法狀態底線提示             | 無（純 `.NET Framework 4.x` 原生執行檔）    | 黃／藍／紅三態底線＋無底線備援三色游標；編譯為單檔 `ime-tip.exe` 並註冊開機排程 |
 
 ### 建置與系統腳本
 
