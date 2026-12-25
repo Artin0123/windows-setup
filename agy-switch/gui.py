@@ -73,12 +73,16 @@ def apply_dark_titlebar(root: tk.Tk) -> None:
 
 
 def apply_window_icon(root: tk.Tk) -> None:
-    ico = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agy-switch.ico")
-    if os.path.isfile(ico):
-        try:
-            root.iconbitmap(default=ico)
-        except Exception:
-            pass
+    here = os.path.dirname(os.path.abspath(__file__))
+    app_dir = os.path.dirname(here) if os.path.isfile(here) else here
+    for name in ("agy-switch.ico", "agy-switch.exe"):
+        path = os.path.join(app_dir, name)
+        if os.path.isfile(path):
+            try:
+                root.iconbitmap(default=path)
+            except Exception:
+                pass
+            return
 
 
 def _scale_tk(root: tk.Tk) -> float:

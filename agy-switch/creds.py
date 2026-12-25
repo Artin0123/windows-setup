@@ -12,7 +12,8 @@ from pathlib import Path
 import threading
 
 HOME_DIR = Path.home()
-APP_DIR = Path(__file__).resolve().parent
+_HERE = Path(__file__).resolve().parent
+APP_DIR = _HERE.parent if _HERE.is_file() else _HERE
 VAULT_PATH = APP_DIR / "accounts.json"
 VAULT_LOCK = threading.Lock()
 

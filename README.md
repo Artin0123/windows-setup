@@ -17,7 +17,7 @@
 | `rclone-operator/`  | Rclone 傳輸與刪除操作介面          | `rclone`                                    | 編譯後產出 `rclone-transfer.exe`、`rclone-delete.exe`             |
 | `rc/`               | AI 自動生成 Git Commit CLI         | `python`、`git`                             | 指令：`rc`（提交）、`rc u`（復原）、`rc web`（設定頁）、`rc -h`   |
 | `agy-switch/`       | Antigravity (`agy`) 帳號切換器 GUI | `python`                                    | 免 venv、支援瀏覽器 OAuth（PKCE）、檔案匯入與 5h／7d 雙池額度查詢 |
-| `scroll-fix/`       | 滑鼠滾輪防回彈托盤工具             | `AutoHotkey v2`                             | 雙擊 `scroll-fix.ahk` 手動啟動；設定檔 `.ini` 與可選日誌 `.log` 存放於同目錄 |
+| `scroll-fix/`       | 滑鼠滾輪防回彈托盤工具             | `AutoHotkey v2`（僅打包時需要）             | 編譯為單檔 `scroll-fix.exe` 手動啟動；設定檔 `.ini` 與可選日誌 `.log` 存放於同目錄 |
 | `usnfind/`          | 免提權 NTFS 即時檔案搜尋工具       | 無（純 `.NET Framework 4.x` 原生執行檔）    | `FileIdBothDirectoryInfo` 全量掃描 ＋ 免權限 USN 追補；支援檔案總管右鍵選單與 `"路徑" 關鍵字` 搜尋 |
 | `smart-robocopy/`   | 檔案總管智慧分流複製工具           | `AutoHotkey v2`（僅打包時需要）             | 超過 10 檔改用 `robocopy`，其餘走原生；編譯為單檔 `smart-robocopy.exe` 並註冊開機排程 |
 | `ime-tip/`          | 極簡輸入法狀態底線提示             | 無（純 `.NET Framework 4.x` 原生執行檔）    | 黃／藍／紅三態底線＋無底線自動切換三色游標；編譯為單檔 `ime-tip.exe` 並註冊開機排程 |
@@ -41,12 +41,13 @@
    csc-build.cmd svg2ico.cs
    svg2ico.exe
    ```
-2. 使用 `csc-build.cmd` 編譯對應工具（執行期依賴 Python 的 GUI 工具需保留同資料夾下的 `*.py`，若要顯示視窗圖示亦需一併保留 `.ico`）：
-   - **media-downloader**：`csc-build.cmd media-downloader\media-downloader.cs`（與 `media-downloader\*.py` 放一起）
-   - **viewexif**：`csc-build.cmd viewexif\viewexif.cs`（與 `viewexif\*.py` 放一起）
+2. 使用 `csc-build.cmd` 編譯對應工具（執行期依賴 Python 的 GUI 工具在部署時會將 `*.py` 打包為同名 `.zip`，本機開發則直接讀取同資料夾 `main.py`）：
+   - **media-downloader**：`csc-build.cmd media-downloader\media-downloader.cs`
+   - **viewexif**：`csc-build.cmd viewexif\viewexif.cs`
    - **rclone-operator**：`csc-build.cmd rclone-operator\rclone-operator.cs rclone-operator\rclone-core.cs rclone-operator\rclone-native.cs`
    - **usnfind**：`csc-build.cmd usnfind\usnfind.cs usnfind\usnfind-index.cs usnfind\usnfind-ntfs.cs usnfind\usnfind-native.cs`
    - **ime-tip**：`csc-build.cmd ime-tip\ime-tip.cs`
    - **smart-robocopy**：先以 `csc-build.cmd exe ahk2exe.cs` 編譯打包工具，再執行 `ahk2exe.exe smart-robocopy\smart-robocopy.ahk smart-robocopy.exe --icon smart-robocopy\smart-robocopy.ico`
-   - **agy-switch**：`csc-build.cmd agy-switch\agy-switch.cs`（與 `agy-switch\*.py` 放一起）
+   - **scroll-fix**：同上，執行 `ahk2exe.exe scroll-fix\scroll-fix.ahk scroll-fix.exe --icon scroll-fix\scroll-fix.ico`
+   - **agy-switch**：`csc-build.cmd agy-switch\agy-switch.cs`
    - **rc**：`csc-build.cmd exe rc\rc.cs` 編譯出 `rc.exe` 轉發 shim（預設轉發到 `%USERPROFILE%\uwu\portable-tools\rc\rc.py`，`install-tools.ps1` 會將其放入 `<scoop>\shims` 並同步 `rc\rc.py` 與 `rc\web\`；若要單獨放到其他路徑，可透過 `RC_SCRIPT` 環境變數指定 `rc.py` 路徑或直接以 `python rc\rc.py` 執行）

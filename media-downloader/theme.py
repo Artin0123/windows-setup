@@ -62,8 +62,10 @@ HEAD_BG = "#333333"
 OK = "#3fb950"        # 下載完成（綠）
 ERR = "#f14c4d"       # 下載失敗（紅）
 
-ICO = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                   "media-downloader.ico")
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_APP_DIR = os.path.dirname(_HERE) if os.path.isfile(_HERE) else _HERE
+ICO = os.path.join(_APP_DIR, "media-downloader.ico")
+_EXE_ICO = os.path.join(_APP_DIR, "media-downloader.exe")
 
 TAB_PAD = (px(14), px(5))          # 分頁標籤內距（所有狀態一致）
 BTN_PAD = (px(12), px(5))          # 按鈕內距
@@ -224,10 +226,11 @@ def attach_scroll(widget, scrollbar, horizontal=False):
 
 
 def set_icon(root):
-    """視窗 / 工作列圖示（media-downloader.ico 由 svg2ico.cs 於建置時產出）。"""
-    if os.path.exists(ICO):
+    """視窗 / 工作列圖示（優先同目錄 .ico，部署版無 .ico 時直接讀取 .exe 內嵌圖示）。"""
+    path = ICO if os.path.isfile(ICO) else (_EXE_ICO if os.path.isfile(_EXE_ICO) else "")
+    if path:
         try:
-            root.iconbitmap(default=ICO)
+            root.iconbitmap(default=path)
         except tk.TclError:
             pass
 

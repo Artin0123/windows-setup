@@ -5,7 +5,8 @@ import re
 
 DEFAULT_WIDTH = 840
 DEFAULT_HEIGHT = 640
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+APP_DIR = os.path.dirname(_HERE) if os.path.isfile(_HERE) else _HERE
 _GEO_RE = re.compile(r"(\d+)x(\d+)\+?(-?\d+)\+?(-?\d+)")
 
 

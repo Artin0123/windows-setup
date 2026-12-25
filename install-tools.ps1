@@ -5,8 +5,8 @@
 #     irm https://raw.githubusercontent.com/Artin0123/windows-setup/refs/heads/main/install-tools.ps1 | iex
 #
 # 流程：
-#   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd / ahk2exe.cs 編譯成 exe
-#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.exe、smart-robocopy.exe、ime-tip.exe，及 rclone-operator、usnfind、media-downloader、viewexif、agy-switch、rc、scroll-fix 含執行期檔案）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
+#   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd / ahk2exe.cs 編譯成 exe（Python GUI 工具另將 .py 打包為同名 .zip）
+#   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.exe、smart-robocopy.exe、ime-tip.exe，及 rclone-operator、usnfind、scroll-fix、media-downloader、viewexif、agy-switch、rc）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
 #   3. 下載第三方免安裝工具至 %USERPROFILE%\uwu\portable-tools（jarfix.exe、Argus、ZoomIt64.exe）
 #   4. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
 #   5. 委派外部專案 Artin0123/airasr 的 client/build.ps1 編譯安裝到 %USERPROFILE%\uwu\portable-tools\airasr
@@ -79,6 +79,34 @@ function Invoke-InstallTools {
         }
     }
 
+    function New-PyZip {
+        param([string]$SrcDir, [string]$ZipPath)
+        Add-Type -AssemblyName System.IO.Compression
+        $pyFiles = @(Get-ChildItem $SrcDir -Filter '*.py' -File)
+        if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
+        $fs = [IO.File]::Open($ZipPath, [IO.FileMode]::Create)
+        try {
+            $za = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create, $false)
+            try {
+                foreach ($py in $pyFiles) {
+                    $e = $za.CreateEntry($py.Name, [System.IO.Compression.CompressionLevel]::Optimal)
+                    $s = $e.Open()
+                    try {
+                        $b = [IO.File]::ReadAllBytes($py.FullName)
+                        $s.Write($b, 0, $b.Length)
+                    } finally { $s.Dispose() }
+                }
+                $me = $za.CreateEntry('__main__.py', [System.IO.Compression.CompressionLevel]::Optimal)
+                $ms = $me.Open()
+                try {
+                    $mb = $utf8NoBom.GetBytes("import main`nraise SystemExit(main.main())`n")
+                    $ms.Write($mb, 0, $mb.Length)
+                } finally { $ms.Dispose() }
+            } finally { $za.Dispose() }
+        } finally { $fs.Dispose() }
+        return $pyFiles.Count
+    }
+
     function Normalize-CscBuild {
         param([string]$SrcPath, [string]$DstPath)
         # csc-build.cmd 必須是「無 BOM + CRLF」：有 BOM 會讓第一行 @echo off 失效；LF 會讓 goto/label 解析異常
@@ -115,14 +143,14 @@ function Invoke-InstallTools {
         if ($LASTEXITCODE -ne 0) { Write-Host '  [警告] svg2ico 執行異常，部分圖示可能未更新' -ForegroundColor Yellow }
 
         $targets = @(
-            @{ Cs = @('rclone-operator\rclone-operator.cs', 'rclone-operator\rclone-core.cs', 'rclone-operator\rclone-native.cs'); Target = ''; Exes = @('rclone-transfer.exe', 'rclone-delete.exe'); Dest = (Join-Path $portableDir 'rclone-operator'); CopyPy = $false },
-            @{ Cs = @('usnfind\usnfind.cs', 'usnfind\usnfind-index.cs', 'usnfind\usnfind-ntfs.cs', 'usnfind\usnfind-native.cs'); Target = ''; Exes = @('usnfind.exe'); Dest = (Join-Path $portableDir 'usnfind'); CopyPy = $false },
-            @{ Cs = @('ime-tip\ime-tip.cs');                   Target = '';       Exes = @('ime-tip.exe');                            Dest = $portableDir;                               CopyPy = $false; StopBeforeMove = $true },
-            @{ Cs = @('media-downloader\media-downloader.cs'); Target = '';       Exes = @('media-downloader.exe');                   Dest = (Join-Path $portableDir 'media-downloader'); CopyPy = $true },
-            @{ Cs = @('viewexif\viewexif.cs');                 Target = '';       Exes = @('viewexif.exe');                           Dest = (Join-Path $portableDir 'viewexif');         CopyPy = $true },
-            @{ Cs = @('agy-switch\agy-switch.cs');             Target = '';       Exes = @('agy-switch.exe');                         Dest = (Join-Path $portableDir 'agy-switch');       CopyPy = $true },
-            @{ Cs = @('ffmpeg.cs');                            Target = 'exe';    Exes = @('ffmpeg.exe');                             Dest = $shimsDir;                                 CopyPy = $false },
-            @{ Cs = @('rc\rc.cs');                             Target = 'exe';    Exes = @('rc.exe');                                 Dest = $shimsDir;                                 CopyPy = $false }
+            @{ Cs = @('rclone-operator\rclone-operator.cs', 'rclone-operator\rclone-core.cs', 'rclone-operator\rclone-native.cs'); Target = ''; Exes = @('rclone-transfer.exe', 'rclone-delete.exe'); Dest = (Join-Path $portableDir 'rclone-operator'); PyZip = '' },
+            @{ Cs = @('usnfind\usnfind.cs', 'usnfind\usnfind-index.cs', 'usnfind\usnfind-ntfs.cs', 'usnfind\usnfind-native.cs'); Target = ''; Exes = @('usnfind.exe'); Dest = (Join-Path $portableDir 'usnfind'); PyZip = '' },
+            @{ Cs = @('ime-tip\ime-tip.cs');                   Target = '';       Exes = @('ime-tip.exe');                            Dest = $portableDir;                               PyZip = ''; StopBeforeMove = $true },
+            @{ Cs = @('media-downloader\media-downloader.cs'); Target = '';       Exes = @('media-downloader.exe');                   Dest = (Join-Path $portableDir 'media-downloader'); PyZip = 'media-downloader.zip' },
+            @{ Cs = @('viewexif\viewexif.cs');                 Target = '';       Exes = @('viewexif.exe');                           Dest = (Join-Path $portableDir 'viewexif');         PyZip = 'viewexif.zip' },
+            @{ Cs = @('agy-switch\agy-switch.cs');             Target = '';       Exes = @('agy-switch.exe');                         Dest = (Join-Path $portableDir 'agy-switch');       PyZip = 'agy-switch.zip' },
+            @{ Cs = @('ffmpeg.cs');                            Target = 'exe';    Exes = @('ffmpeg.exe');                             Dest = $shimsDir;                                 PyZip = '' },
+            @{ Cs = @('rc\rc.cs');                             Target = 'exe';    Exes = @('rc.exe');                                 Dest = $shimsDir;                                 PyZip = '' }
         )
         foreach ($t in $targets) {
             Write-Host "-> $($t.Cs -join ', ')" -ForegroundColor Yellow
@@ -144,23 +172,18 @@ function Invoke-InstallTools {
             }
             Move-Exes -Exes $t.Exes -SrcDir $srcDir -DestDir $t.Dest
 
-            if ($t.CopyPy) {
-                $pyFiles = @(Get-ChildItem $srcDir -Filter '*.py' -File)
-                foreach ($py in $pyFiles) {
-                    Copy-Item $py.FullName (Join-Path $t.Dest $py.Name) -Force
-                }
-                $icoFiles = @(Get-ChildItem $srcDir -Filter '*.ico' -File)
-                foreach ($ico in $icoFiles) {
-                    Copy-Item $ico.FullName (Join-Path $t.Dest $ico.Name) -Force
-                }
-                Write-Host "  [OK] $($t.Dest)（已同步 $($pyFiles.Count) 個 .py、$($icoFiles.Count) 個 .ico 檔）" -ForegroundColor Green
+            if ($t.PyZip) {
+                $zipOut = Join-Path $t.Dest $t.PyZip
+                $pyCount = New-PyZip -SrcDir $srcDir -ZipPath $zipOut
+                Write-Host "  [OK] $zipOut（已打包 $pyCount 個 .py 檔）" -ForegroundColor Green
             }
         }
 
         # 透過獨立建置工具 ahk2exe.cs 將 AHK v2 腳本打包為單檔 exe
         $ahkTargets = @(
-            @{ Src = 'launcher.ahk';                       Exe = 'launcher.exe';       Icon = '';                                  StopBeforeMove = $false },
-            @{ Src = 'smart-robocopy\smart-robocopy.ahk';  Exe = 'smart-robocopy.exe'; Icon = 'smart-robocopy\smart-robocopy.ico'; StopBeforeMove = $true  }
+            @{ Src = 'launcher.ahk';                       Exe = 'launcher.exe';       Icon = '';                                  Dest = $portableDir;                         StopBeforeMove = $false },
+            @{ Src = 'smart-robocopy\smart-robocopy.ahk';  Exe = 'smart-robocopy.exe'; Icon = 'smart-robocopy\smart-robocopy.ico'; Dest = $portableDir;                         StopBeforeMove = $true  },
+            @{ Src = 'scroll-fix\scroll-fix.ahk';          Exe = 'scroll-fix.exe';     Icon = 'scroll-fix\scroll-fix.ico';         Dest = (Join-Path $portableDir 'scroll-fix'); StopBeforeMove = $true  }
         )
         $ahk2exeCs = Join-Path $repoDir 'ahk2exe.cs'
         if (Test-Path $ahk2exeCs) {
@@ -187,7 +210,7 @@ function Invoke-InstallTools {
                             Get-Process -Name $procName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
                             Start-Sleep -Milliseconds 200
                         }
-                        Move-Exes -Exes @($a.Exe) -SrcDir $buildDir -DestDir $portableDir
+                        Move-Exes -Exes @($a.Exe) -SrcDir $buildDir -DestDir $a.Dest
                     } elseif ($LASTEXITCODE -eq 2) {
                         Write-Host "  [略過] 找不到 AutoHotkey v2（AutoHotkey64.exe），略過編譯 $($a.Exe)" -ForegroundColor Yellow
                         break
@@ -216,18 +239,6 @@ function Invoke-InstallTools {
                 }
             }
             Write-Host "  [OK] $rcDest" -ForegroundColor Green
-        }
-
-        # 部署 scroll-fix（AutoHotkey v2 滑鼠滾輪防回彈腳本，手動開啟、不註冊排程；僅同步 .ahk 保留使用者 .ini/.log）
-        $sfSrc  = Join-Path $repoDir 'scroll-fix'
-        $sfDest = Join-Path $portableDir 'scroll-fix'
-        if (Test-Path $sfSrc) {
-            Write-Host '-> scroll-fix（同步 AHK v2 腳本）' -ForegroundColor Yellow
-            New-Item -ItemType Directory -Path $sfDest -Force | Out-Null
-            Get-ChildItem $sfSrc -Filter '*.ahk' -File | ForEach-Object {
-                Copy-Item $_.FullName (Join-Path $sfDest $_.Name) -Force
-            }
-            Write-Host "  [OK] $sfDest" -ForegroundColor Green
         }
     }
 

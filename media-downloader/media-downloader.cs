@@ -22,9 +22,10 @@ static class Launch {
     [STAThread]
     static int Main() {
         string dir = AppDomain.CurrentDomain.BaseDirectory;
-        string entry = Path.Combine(dir, "main.py");
+        string entry = Path.Combine(dir, "media-downloader.zip");
+        if (!File.Exists(entry)) entry = Path.Combine(dir, "main.py");
         if (!File.Exists(entry)) {
-            MessageBox.Show("找不到主程式：" + entry, "media-downloader");
+            MessageBox.Show("找不到主程式：" + Path.Combine(dir, "media-downloader.zip"), "media-downloader");
             return 1;
         }
 

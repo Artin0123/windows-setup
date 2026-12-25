@@ -9,7 +9,8 @@ options / fmt_headers 是空清單就照存（空也是合法值）。
 import json
 import os
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_HERE = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.path.dirname(_HERE) if os.path.isfile(_HERE) else _HERE
 CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
 
 ENGINE_YTDLP = "ytdlp"

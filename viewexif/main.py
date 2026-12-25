@@ -21,10 +21,15 @@ def _set_app_id():
         pass
 
 
+def _window_icon_path():
+    ico = os.path.join(config.APP_DIR, "viewexif.ico")
+    return ico if os.path.isfile(ico) else os.path.join(config.APP_DIR, "viewexif.exe")
+
+
 def _show_error(msg):
     root = tk.Tk()
     root.withdraw()
-    viewer.apply_window_icon(root, os.path.join(config.APP_DIR, "viewexif.ico"))
+    viewer.apply_window_icon(root, _window_icon_path())
     messagebox.showinfo("viewexif", msg, parent=root)
     root.destroy()
 
@@ -86,7 +91,7 @@ def main(argv=None):
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
-    viewer.apply_window_icon(root, os.path.join(config.APP_DIR, "viewexif.ico"))
+    viewer.apply_window_icon(root, _window_icon_path())
     viewer.apply_dark_titlebar(root)
     root.deiconify()
     v.val_text.focus_set()
