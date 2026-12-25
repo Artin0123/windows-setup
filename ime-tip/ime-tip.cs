@@ -368,9 +368,7 @@ namespace ImeTip {
     }
 
     // 終端機底線提示視窗：純實色無邊框，每個狀態最多 2 階（主色 + 同色系深色備援）
-    // 若日後想改回方框樣式，將 UseSquareStyle 改為 true 重新編譯即可
     class CaretBarForm : Form {
-        private static readonly bool UseSquareStyle = false;
         private Color _baseColor = Color.FromArgb(92, 194, 255);
         private Color _altColor = Color.FromArgb(14, 98, 168);
         private Color _renderedColor = Color.FromArgb(92, 194, 255);
@@ -394,23 +392,10 @@ namespace ImeTip {
             using (var g = Graphics.FromHwnd(IntPtr.Zero))
                 scale = g.DpiX / 96.0f;
 
-            if (UseSquareStyle) {
-                _w = (int)Math.Round(7 * scale);
-                _h = _w;
-            } else {
-                _w = (int)Math.Round(9 * scale);
-                _h = Math.Max(3, (int)Math.Round(2.4 * scale));
-            }
+            _w = (int)Math.Round(9 * scale);
+            _h = Math.Max(3, (int)Math.Round(2.4 * scale));
             BackColor = _renderedColor;
             Size = new Size(_w, _h);
-        }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            base.OnPaint(e);
-            if (UseSquareStyle) {
-                using (var pen = new Pen(Color.FromArgb(15, 23, 42), 1f))
-                    e.Graphics.DrawRectangle(pen, 0, 0, _w - 1, _h - 1);
-            }
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -488,7 +473,7 @@ namespace ImeTip {
             // 同一行快速打字時 0 次 GetPixel，確保底線 <1ms 緊貼閃爍游標！
             bool needSample = _needsColorRefresh || !wasShown || focusHwnd != _lastColorHwnd || Math.Abs(y - _lastColorY) > 6;
             _needsColorRefresh = false;
-            if (!UseSquareStyle && needSample) {
+            if (needSample) {
                 _lastColorHwnd = focusHwnd;
                 _lastColorY = y;
                 ApplyRenderedColor(PickContrastShade(x, y, prevX, prevY, wasShown));
