@@ -1,4 +1,4 @@
-# windows-optimize-admin.ps1 - 統一系統最佳化腳本 (支援 irm | iex)
+﻿# windows-optimize-admin.ps1 - 統一系統最佳化腳本 (支援 irm | iex)
 # 編碼：必須為 UTF-8 無 BOM（irm | iex 執行時含 BOM 會使第一行註解失效報錯）
 #
 # 最佳化決策五原則：
@@ -70,8 +70,8 @@ $steps = @(
                 HideFirstRunExperience                        = 1
                 DefaultBrowserSettingsCampaignEnabled         = 0
                 DefaultBrowserSettingEnabled                  = 0
-                # 唯一特例（原則 1）：只要 Edge 存在任何 Policy，設定頁內的自訂 DNS 會被鎖定，故由策略統一接管 DoH
-                DnsOverHttpsMode                              = 'automatic'
+                # 唯一特例（原則 1）：只要 Edge 存在任何 Policy，設定頁內的自訂 DNS 會被鎖定，故由策略統一接管 DoH（secure 模式避免降級回 ISP 明文 DNS）
+                DnsOverHttpsMode                              = 'secure'
                 DnsOverHttpsTemplates                         = 'https://8lowgtazs2.cloudflare-gateway.com/dns-query{?dns}'
                 SpotlightExperiencesAndRecommendationsEnabled = 0
                 DiagnosticData                                = 0
