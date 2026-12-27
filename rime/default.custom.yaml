@@ -12,8 +12,10 @@ patch:
   switcher/hotkeys:
     - Control+grave
 
+  # A13: 右 Shift 與左 Shift 同步（皆為 inline_ascii，避免打到一半按右 Shift 直接上屏）
+  ascii_composer/switch_key/Shift_R: inline_ascii
+
   # A11 + A12 + B5: 僅保留詞句移動、翻頁與個人繁簡／Emoji 快捷鍵
-  # A13: 不覆寫 ascii_composer/switch_key（保留預設 Shift 切換中英文）
   key_binder/bindings:
     # move by word
     - { when: composing, accept: ISO_Left_Tab, send: Shift+Left }
