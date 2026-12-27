@@ -2,13 +2,22 @@
 #SingleInstance Force
 #MaxThreadsPerHotkey 5
 
-global THRESHOLD    := 10
-global ROBO_THREADS := 8
-global MAX_CONFLICT := 100
+global THRESHOLD      := 10
+global ROBO_THREADS   := 8
+global MAX_CONFLICT   := 100
+global START_TICK     := A_TickCount
+global DEBUG_LOG_PATH := A_ScriptDir "\smart-robocopy.log"
 
 A_IconTip := "Smart Robocopy"
 if !A_IsCompiled && FileExist(A_ScriptDir "\smart-robocopy.ico")
     TraySetIcon(A_ScriptDir "\smart-robocopy.ico")
+
+InitDebugTray()
+OnExit(HandleDebugExit)
+OnError(HandleDebugError)
+if (msgTaskbar := DllCall("RegisterWindowMessageW", "Str", "TaskbarCreated", "UInt"))
+    OnMessage(msgTaskbar, (*) => WriteDebugLog("TASKBAR_CREATED", "explorerPid=" ProcessExist("explorer.exe")))
+WriteDebugLog("START", "pid=" ProcessExist() " admin=" A_IsAdmin " compiled=" A_IsCompiled " bootSec=" Round(A_TickCount / 1000.0, 1) " explorerPid=" ProcessExist("explorer.exe"))
 
 #HotIf IsExplorerPasteContext()
 $^v::HandleSmartPaste()
@@ -462,4 +471,58 @@ SortNatural(arr) {
         out[j + 1] := key
     }
     return out
+}
+
+IsDebugLogEnabled() => FileExist(DEBUG_LOG_PATH) != ""
+
+InitDebugTray() {
+    A_TrayMenu.Insert("1&", "除錯日誌", ToggleDebugLog)
+    A_TrayMenu.Insert("2&")
+    SyncDebugTrayMenu()
+    OnMessage(0x0404, HandleTrayIconMsg)
+    OnMessage(0x0117, HandleMenuInit)
+}
+
+HandleTrayIconMsg(wParam, lParam, *) {
+    if (lParam = 0x0204 || lParam = 0x0205 || lParam = 0x007B)
+        SyncDebugTrayMenu()
+}
+
+HandleMenuInit(*) {
+    SyncDebugTrayMenu()
+}
+
+SyncDebugTrayMenu() {
+    if IsDebugLogEnabled()
+        A_TrayMenu.Check("除錯日誌")
+    else
+        A_TrayMenu.Uncheck("除錯日誌")
+}
+
+ToggleDebugLog(*) {
+    if IsDebugLogEnabled() {
+        try FileDelete(DEBUG_LOG_PATH)
+    } else {
+        ts := FormatTime(, "yyyy-MM-dd HH:mm:ss") "." A_MSec
+        try FileAppend(ts " [DEBUG_ON] pid=" ProcessExist() " log=" DEBUG_LOG_PATH "`r`n", DEBUG_LOG_PATH, "UTF-8")
+    }
+    SyncDebugTrayMenu()
+}
+
+WriteDebugLog(event, detail := "") {
+    if !IsDebugLogEnabled()
+        return
+    ts := FormatTime(, "yyyy-MM-dd HH:mm:ss") "." A_MSec
+    line := ts " [" event "]" (detail != "" ? " " detail : "") "`r`n"
+    try FileAppend(line, DEBUG_LOG_PATH, "UTF-8")
+}
+
+HandleDebugExit(exitReason, exitCode) {
+    runSec := Round((A_TickCount - START_TICK) / 1000.0, 1)
+    WriteDebugLog("EXIT", "reason=" exitReason " code=" exitCode " runSec=" runSec)
+}
+
+HandleDebugError(err, mode) {
+    msg := StrReplace(StrReplace(err.Message, "`r", " "), "`n", " ")
+    WriteDebugLog("ERROR", "mode=" mode " what=" err.What " line=" err.Line " msg=" msg)
 }

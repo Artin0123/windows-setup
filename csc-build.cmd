@@ -123,12 +123,37 @@ if "!NVAR!"=="0" (
 )
 
 for /l %%i in (1,1,!NVAR!) do (
-  rem Icon per output: a same-named .ico next to the output wins; otherwise, if the source
-  rem contains "--make-ico", build a temp exe with the same defines, let it draw the .ico, embed it.
+  rem Icon per output: if a matching .svg and repo-root svg2ico.cs exist and .ico is missing or older
+  rem than either .svg or svg2ico.cs, auto-regenerate .ico so stale local icons are never embedded.
+  rem Otherwise a same-named .ico next to the output wins; if none and the source contains "--make-ico",
+  rem build a temp exe with the same defines, let it draw the .ico, and embed it.
   set "ICONOPT="
   set "TMPICO="
   set "TMPEXE="
   for %%p in ("!VO%%i!") do set "VBASE=%%~dpnp"
+  if /i not "%TARGET%"=="library" if exist "!VBASE!.svg" if exist "%~dp0svg2ico.cs" (
+    set "NEED_ICO=0"
+    if not exist "!VBASE!.ico" set "NEED_ICO=1"
+    if "!NEED_ICO!"=="0" (
+      xcopy /L /D /Y "!VBASE!.svg" "!VBASE!.ico" 2>nul | findstr /i /c:".svg" >nul && set "NEED_ICO=1"
+    )
+    if "!NEED_ICO!"=="0" (
+      xcopy /L /D /Y "%~dp0svg2ico.cs" "!VBASE!.ico" 2>nul | findstr /i /c:"svg2ico.cs" >nul && set "NEED_ICO=1"
+    )
+    if "!NEED_ICO!"=="1" (
+      set "NEED_SVG2ICO=0"
+      if not exist "%~dp0svg2ico.exe" set "NEED_SVG2ICO=1"
+      if "!NEED_SVG2ICO!"=="0" (
+        xcopy /L /D /Y "%~dp0svg2ico.cs" "%~dp0svg2ico.exe" 2>nul | findstr /i /c:"svg2ico.cs" >nul && set "NEED_SVG2ICO=1"
+      )
+      if "!NEED_SVG2ICO!"=="1" (
+        "%CSC%" /nologo /utf8output /codepage:65001 /platform:x64 /optimize+ /target:exe /out:"%~dp0svg2ico.exe" /r:System.dll /r:System.Drawing.dll /r:System.Xml.dll "%~dp0svg2ico.cs"
+      )
+      if exist "%~dp0svg2ico.exe" (
+        "%~dp0svg2ico.exe" "!VBASE!.svg" "!VBASE!.ico"
+      )
+    )
+  )
   if exist "!VBASE!.ico" (
     set ICONOPT="/win32icon:!VBASE!.ico"
   ) else if /i not "%TARGET%"=="library" (
