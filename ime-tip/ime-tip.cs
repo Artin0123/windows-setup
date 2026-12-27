@@ -982,22 +982,20 @@ namespace ImeTip {
             try {
                 if (_uia.GetFocusedElement(out focused) != 0 || focused == null) return false;
 
-                // 優先嘗試 TextPattern2.GetCaretRange（Windows Terminal、Win11 記事本等現代元件），
-                // 僅在 isActive != 0（游標確實處於可輸入活躍狀態）時採信
+                // 優先嘗試 TextPattern2.GetCaretRange（Win11 記事本等支援 CaretRange 的現代元件）
                 Guid iid2 = IID_TextPattern2;
                 if (focused.GetCurrentPatternAs(UIA_TextPattern2Id, ref iid2, out patObj) == 0 && patObj != null) {
                     var tp2 = patObj as Native.IUIAutomationTextPattern2;
-                    int isActive = 0;
-                    if (tp2 != null && tp2.GetCaretRange(out isActive, out range) == 0 && isActive == 0 && range != null) {
-                        Marshal.ReleaseComObject(range);
-                        range = null;
-                    }
+                    int isActive;
+                    if (tp2 != null) tp2.GetCaretRange(out isActive, out range);
                 }
 
-                // 若無活躍 CaretRange，僅針對「非唯讀 Edit 輸入框」退回 TextPattern.GetSelection
-                //（支援預設全選聚焦的網址列/搜尋框，同時過濾掉網頁文章與唯讀文字的滑鼠反白選取）
+                // 若無 CaretRange，退回 TextPattern.GetSelection：
+                // - 空範圍（無反白文字，rects 為空）：屬於真實閃爍游標（如 Windows Terminal），直接展開 1 字元取座標
+                // - 非空選取（有反白文字，rects 非空）：僅針對「非唯讀 Edit 輸入框」（如預設全選網址列）放行，
+                //   藉此過濾普通網頁文章與唯讀文字的滑鼠反白選取
+                bool fromSelection = false;
                 if (range == null) {
-                    if (!IsEditableEditControl(focused)) return false;
                     if (patObj != null) { Marshal.ReleaseComObject(patObj); patObj = null; }
                     Guid iid1 = IID_TextPattern;
                     if (focused.GetCurrentPatternAs(UIA_TextPatternId, ref iid1, out patObj) != 0 || patObj == null) return false;
@@ -1006,6 +1004,7 @@ namespace ImeTip {
                     int len;
                     if (ranges.get_Length(out len) != 0 || len <= 0) return false;
                     if (ranges.GetElement(len - 1, out range) != 0 || range == null) return false;
+                    fromSelection = true;
                 }
 
                 double[] rects;
@@ -1015,6 +1014,8 @@ namespace ImeTip {
                     range.ExpandToEnclosingUnit(0);
                     expanded = true;
                     if (range.GetBoundingRectangles(out rects) != 0 || rects == null || rects.Length < 4) return false;
+                } else if (fromSelection && !IsEditableEditControl(focused)) {
+                    return false;
                 }
 
                 int i = rects.Length - 4;
