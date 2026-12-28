@@ -248,6 +248,15 @@ SetupTray() {
     A_TrayMenu.Add()
     A_TrayMenu.Add("結束", (*) => ExitApp())
     UpdateTip()
+    if (msgTaskbar := DllCall("RegisterWindowMessageW", "Str", "TaskbarCreated", "UInt"))
+        OnMessage(msgTaskbar, RestoreTrayIcon)
+}
+
+RestoreTrayIcon(*) {
+    ; 工作列晚於程式就緒或 Explorer 重啟時，強制重建系統匣圖示並恢復提示文字
+    A_IconHidden := true
+    A_IconHidden := false
+    UpdateTip()
 }
 
 ToggleFilter(itemName, *) {

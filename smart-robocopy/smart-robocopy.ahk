@@ -16,7 +16,7 @@ InitDebugTray()
 OnExit(HandleDebugExit)
 OnError(HandleDebugError)
 if (msgTaskbar := DllCall("RegisterWindowMessageW", "Str", "TaskbarCreated", "UInt"))
-    OnMessage(msgTaskbar, (*) => WriteDebugLog("TASKBAR_CREATED", "explorerPid=" ProcessExist("explorer.exe")))
+    OnMessage(msgTaskbar, HandleTaskbarCreated)
 WriteDebugLog("START", "pid=" ProcessExist() " admin=" A_IsAdmin " compiled=" A_IsCompiled " bootSec=" Round(A_TickCount / 1000.0, 1) " explorerPid=" ProcessExist("explorer.exe"))
 
 #HotIf IsExplorerPasteContext()
@@ -515,6 +515,13 @@ WriteDebugLog(event, detail := "") {
     ts := FormatTime(, "yyyy-MM-dd HH:mm:ss") "." A_MSec
     line := ts " [" event "]" (detail != "" ? " " detail : "") "`r`n"
     try FileAppend(line, DEBUG_LOG_PATH, "UTF-8")
+}
+
+HandleTaskbarCreated(*) {
+    WriteDebugLog("TASKBAR_CREATED", "explorerPid=" ProcessExist("explorer.exe"))
+    ; 開機搶在工作列就緒前啟動時，初始 NIM_ADD 會失敗且 AHK 不一定會自動補回圖示；強制重建系統匣圖示
+    A_IconHidden := true
+    A_IconHidden := false
 }
 
 HandleDebugExit(exitReason, exitCode) {
