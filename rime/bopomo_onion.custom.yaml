@@ -3,7 +3,7 @@
 # 此檔案不會被 rime-update.ps1 覆蓋
 #
 # 已套用項目：
-#   A1: 關閉所有注音倒序容錯（零跨字誤傷）；無聲調完整注音改用 derive 優先於殘缺簡拼 abbrev（如 ㄈㄨㄓ 優先「複製」於「輔助」）
+#   A1: 僅關閉全部注音倒序容錯（零跨字誤傷），其餘簡拼規則與上游原版洋蔥 100% 一致
 #   A2: 加入 lua_filter@charset_cjk_filter 濾除 CJK 擴展漢字 (Ext-A ~ Ext-G)
 #   A3: 候選標籤改為 [Q, W, E, R, T]、每頁 5 個、Shift+Q/W/E/R/T 選字
 #   A5 + B5: 精簡 Ctrl+` 選單（隱藏中英、半全形、標點；繁簡顯示為「繁體 / 简体」）
@@ -89,12 +89,10 @@ patch:
     - xform/er/R/
     - xform/eh/E/
     - xform/([iv])e/$1E/
-    # 無聲調完整注音（derive 優先級高於 abbrev，讓打齊所有注音的詞優先排在缺碼簡拼前面，如 ㄈㄨㄓ -> 複製 優先於 輔助）
-    - derive/^([ZCSrzcsiuvaoeEAIOUMNKGR])\d$/$1/
-    - derive/^([bpmfdtnlgkhjqxZCSrzcsiuv])([iuvaoeEAIOUMNKG])\d$/$1$2/
-    - derive/^([bpmfdtnlgkhjqxZCSrzcs])([iuv])([aoeEAIOUMNKG])\d$/$1$2$3/
-    # 殘缺簡拼（abbrev 優先級較低：僅打第 1 碼、聲母+聲調）
+    # 字母簡化（與上游原版洋蔥 100% 一致，全部使用 abbrev 避免 derive 剪枝導致「有沒有」等詞消失）
     - abbrev/^([bpmfdtnlgkhjqxZCSrzcsiuvaoeEAIOUMNKGR]).+$/$1/
+    - abbrev/^([bpmfdtnlgkhjqxZCSrzcsiuv])([iuvaoeEAIOUMNKG])\d$/$1$2/
+    - abbrev/^([bpmfdtnlgkhjqxZCSrzcs])([iuv])([aoeEAIOUMNKG])\d$/$1$2$3/
     - abbrev/^([bpmfdtnlgkhjqx]).+(\d)$/$1$2/
     # 內嵌注音文
     - xform|^＊([12345])$|r$1|
