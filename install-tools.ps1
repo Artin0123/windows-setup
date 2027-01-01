@@ -7,7 +7,7 @@
 # 流程：
 #   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd / ahk2exe.cs 編譯成 exe（Python GUI 工具另將 .py 打包為同名 .zip）
 #   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.exe、smart-robocopy.exe、ime-tip.exe，及 rclone-operator、usnfind、scroll-fix、media-downloader、viewexif、agy-switch、rc）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
-#   3. 下載第三方免安裝工具至 %USERPROFILE%\uwu\portable-tools（jarfix.exe、Argus、ZoomIt64.exe）
+#   3. 下載第三方免安裝工具至 %USERPROFILE%\uwu\portable-tools（jarfix.exe、Argus、ZoomIt64.exe、dwm-no-border）
 #   4. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
 #   5. 委派外部專案 Artin0123/airasr 的 client/build.ps1 編譯安裝到 %USERPROFILE%\uwu\portable-tools\airasr
 #   6. 註冊一般權限開機排程：Rclone-Startup（launcher.exe）、Smart-Robocopy（smart-robocopy.exe）、Ime-Tip（ime-tip.exe）
@@ -293,6 +293,27 @@ function Invoke-InstallTools {
             Write-Host "  [OK] $zoomOut" -ForegroundColor Green
         } catch {
             Write-Host "  [略過] ZoomIt 下載失敗：$($_.Exception.Message)" -ForegroundColor Yellow
+        }
+
+        # 4. dwm-no-border（從 GitHub Releases 抓取最新壓縮檔並解壓至 portable-tools\dwm-no-border，僅下載不執行）
+        try {
+            Write-Host '-> dwm-no-border（查詢最新 Release）' -ForegroundColor Yellow
+            $dwmRelease = Invoke-RestMethod -Uri 'https://api.github.com/repos/V-Conet/dwm-no-border/releases/latest' -Headers @{ 'User-Agent' = 'windows-setup' } -UseBasicParsing
+            $dwmAsset   = $dwmRelease.assets | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1
+            if (-not $dwmAsset -or -not $dwmAsset.browser_download_url) { throw '找不到 .zip 發行檔' }
+            $dwmZip  = Join-Path $work $dwmAsset.name
+            $dwmExt  = Join-Path $work 'dwm-no-border-extract'
+            $dwmDest = Join-Path $portableDir 'dwm-no-border'
+            Write-Host "   $($dwmAsset.browser_download_url)" -ForegroundColor DarkGray
+            Invoke-WebRequest -Uri $dwmAsset.browser_download_url -OutFile $dwmZip -UseBasicParsing
+            Expand-Archive -Path $dwmZip -DestinationPath $dwmExt -Force
+            $dwmItems = @(Get-ChildItem $dwmExt)
+            $dwmSrc   = if ($dwmItems.Count -eq 1 -and $dwmItems[0].PSIsContainer) { $dwmItems[0].FullName } else { $dwmExt }
+            New-Item -ItemType Directory -Path $dwmDest -Force | Out-Null
+            Copy-Item (Join-Path $dwmSrc '*') $dwmDest -Recurse -Force
+            Write-Host "  [OK] $dwmDest（僅下載，未執行 setup.cmd）" -ForegroundColor Green
+        } catch {
+            Write-Host "  [略過] dwm-no-border 下載失敗：$($_.Exception.Message)" -ForegroundColor Yellow
         }
     }
 
