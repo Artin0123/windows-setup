@@ -7,7 +7,7 @@
 # 流程：
 #   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd / ahk2exe.cs 編譯成 exe（Python GUI 工具另將 .py 打包為同名 .zip）
 #   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.exe、smart-robocopy.exe、ime-tip.exe，及 rclone-operator、usnfind、scroll-fix、media-downloader、viewexif、agy-switch、rc）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
-#   3. 下載第三方免安裝工具至 %USERPROFILE%\uwu\portable-tools（jarfix.exe、Argus、ZoomIt64.exe、dwm-no-border）
+#   3. 下載第三方免安裝工具至 %USERPROFILE%\uwu\portable-tools（jarfix.exe、Argus、ZoomIt64.exe、dwm-no-border、DiscordPhoenixPatcher）
 #   4. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
 #   5. 委派外部專案 Artin0123/airasr 的 client/build.ps1 編譯安裝到 %USERPROFILE%\uwu\portable-tools\airasr
 #   6. 註冊一般權限開機排程：Rclone-Startup（launcher.exe）、Smart-Robocopy（smart-robocopy.exe）、Ime-Tip（ime-tip.exe）
@@ -314,6 +314,37 @@ function Invoke-InstallTools {
             Write-Host "  [OK] $dwmDest（僅下載，未執行 setup.cmd）" -ForegroundColor Green
         } catch {
             Write-Host "  [略過] dwm-no-border 下載失敗：$($_.Exception.Message)" -ForegroundColor Yellow
+        }
+
+        # 5. DiscordPhoenixPatcher（無 Releases，直接下載 main.zip 並解壓至 portable-tools\DiscordPhoenixPatcher，並產生雙擊即可執行的 patch-desktop.cmd）
+        try {
+            Write-Host '-> DiscordPhoenixPatcher（下載 main.zip）' -ForegroundColor Yellow
+            $dppZip  = Join-Path $work 'DiscordPhoenixPatcher.zip'
+            $dppExt  = Join-Path $work 'DiscordPhoenixPatcher-extract'
+            $dppDest = Join-Path $portableDir 'DiscordPhoenixPatcher'
+            Invoke-WebRequest -Uri 'https://github.com/Vendicated/DiscordPhoenixPatcher/archive/refs/heads/main.zip' -OutFile $dppZip -UseBasicParsing
+            Expand-Archive -Path $dppZip -DestinationPath $dppExt -Force
+            $dppTop = Get-ChildItem $dppExt -Directory | Select-Object -First 1
+            $dppSrc = if ($dppTop) { $dppTop.FullName } else { $dppExt }
+            New-Item -ItemType Directory -Path $dppDest -Force | Out-Null
+            Copy-Item (Join-Path $dppSrc '*') $dppDest -Recurse -Force
+            $dppCmd = @(
+                '@echo off'
+                'chcp 65001 >nul'
+                'cd /d "%~dp0"'
+                'where node >nul 2>&1 || ('
+                '    echo 找不到 node，請先安裝 Node.js 24 以上版本。'
+                '    pause'
+                '    exit /b 1'
+                ')'
+                'node "%~dp0scripts\patchDesktop.ts" --output "%~dp0..\discord-phoenix" --force %*'
+                'echo.'
+                'pause'
+            ) -join "`r`n"
+            [IO.File]::WriteAllText((Join-Path $dppDest 'patch-desktop.cmd'), "$dppCmd`r`n", $utf8NoBom)
+            Write-Host "  [OK] $dppDest（已產生 patch-desktop.cmd，未自動執行）" -ForegroundColor Green
+        } catch {
+            Write-Host "  [略過] DiscordPhoenixPatcher 下載失敗：$($_.Exception.Message)" -ForegroundColor Yellow
         }
     }
 
