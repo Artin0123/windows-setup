@@ -7,7 +7,7 @@
 # 流程：
 #   1. 下載 repo 壓縮檔，以 svg2ico 批次轉出 .ico，並以 csc-build.cmd / ahk2exe.cs 編譯成 exe（Python GUI 工具另將 .py 打包為同名 .zip）
 #   2. 搬到 %USERPROFILE%\uwu\portable-tools（launcher.exe、smart-robocopy.exe、ime-tip.exe，及 rclone-operator、usnfind、scroll-fix、media-downloader、viewexif、agy-switch、rc）與 <scoop>\shims（ffmpeg、rc，動態偵測 Scoop 路徑）
-#   3. 下載第三方免安裝工具至 %USERPROFILE%\uwu\portable-tools（jarfix.exe、Argus、ZoomIt64.exe、dwm-no-border、DiscordPhoenixPatcher）
+#   3. 下載第三方免安裝工具至 %USERPROFILE%\uwu\portable-tools（jarfix.exe、Argus、ZoomIt64.exe、dwm-no-border、DiscordPhoenixPatcher、Ahk2Exe.exe、tinydroid）
 #   4. 委派外部專案 Artin0123/key-dove 的 codex-proxy/install.ps1 安裝到 %USERPROFILE%\uwu\portable-tools\codex-proxy
 #   5. 委派外部專案 Artin0123/airasr 的 client/build.ps1 編譯安裝到 %USERPROFILE%\uwu\portable-tools\airasr
 #   6. 註冊一般權限開機排程：Rclone-Startup（launcher.exe）、Smart-Robocopy（smart-robocopy.exe）、Ime-Tip（ime-tip.exe）
@@ -345,6 +345,48 @@ function Invoke-InstallTools {
             Write-Host "  [OK] $dppDest（已產生 patch-desktop.cmd，未自動執行）" -ForegroundColor Green
         } catch {
             Write-Host "  [略過] DiscordPhoenixPatcher 下載失敗：$($_.Exception.Message)" -ForegroundColor Yellow
+        }
+
+        # 6. Ahk2Exe（從 GitHub Releases 抓取最新 .zip 並解壓 Ahk2Exe.exe 至 portable-tools 根路徑）
+        try {
+            Write-Host '-> Ahk2Exe（查詢最新 Release）' -ForegroundColor Yellow
+            $ahkRel   = Invoke-RestMethod -Uri 'https://api.github.com/repos/AutoHotkey/Ahk2Exe/releases/latest' -Headers @{ 'User-Agent' = 'windows-setup' } -UseBasicParsing
+            $ahkAsset = $ahkRel.assets | Where-Object { $_.name -like 'Ahk2Exe*.zip' } | Select-Object -First 1
+            if (-not $ahkAsset) { $ahkAsset = $ahkRel.assets | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1 }
+            if (-not $ahkAsset -or -not $ahkAsset.browser_download_url) { throw '找不到 .zip 發行檔' }
+            $ahkZip = Join-Path $work $ahkAsset.name
+            $ahkExt = Join-Path $work 'Ahk2Exe-extract'
+            Write-Host "   $($ahkAsset.browser_download_url)" -ForegroundColor DarkGray
+            Invoke-WebRequest -Uri $ahkAsset.browser_download_url -OutFile $ahkZip -UseBasicParsing
+            Expand-Archive -Path $ahkZip -DestinationPath $ahkExt -Force
+            $ahkExe = Get-ChildItem $ahkExt -Filter 'Ahk2Exe.exe' -File -Recurse | Select-Object -First 1
+            if (-not $ahkExe) { throw '壓縮檔中找不到 Ahk2Exe.exe' }
+            $ahkOut = Join-Path $portableDir 'Ahk2Exe.exe'
+            Copy-Item $ahkExe.FullName $ahkOut -Force
+            Write-Host "  [OK] $ahkOut" -ForegroundColor Green
+        } catch {
+            Write-Host "  [略過] Ahk2Exe 下載失敗：$($_.Exception.Message)" -ForegroundColor Yellow
+        }
+
+        # 7. tinydroid（從 GitHub Releases 抓取最新 Windows 完整版 .zip，排除 -check.zip，解壓至 portable-tools\tinydroid）
+        try {
+            Write-Host '-> tinydroid（查詢最新 Release）' -ForegroundColor Yellow
+            $tdRel   = Invoke-RestMethod -Uri 'https://api.github.com/repos/zhinea/tinydroid/releases/latest' -Headers @{ 'User-Agent' = 'windows-setup' } -UseBasicParsing
+            $tdAsset = $tdRel.assets | Where-Object { $_.name -like 'tinydroid-*.zip' -and $_.name -notlike '*-check.zip' } | Select-Object -First 1
+            if (-not $tdAsset -or -not $tdAsset.browser_download_url) { throw '找不到 Windows 完整版 .zip 發行檔' }
+            $tdZip  = Join-Path $work $tdAsset.name
+            $tdExt  = Join-Path $work 'tinydroid-extract'
+            $tdDest = Join-Path $portableDir 'tinydroid'
+            Write-Host "   $($tdAsset.browser_download_url)" -ForegroundColor DarkGray
+            Invoke-WebRequest -Uri $tdAsset.browser_download_url -OutFile $tdZip -UseBasicParsing
+            Expand-Archive -Path $tdZip -DestinationPath $tdExt -Force
+            $tdItems = @(Get-ChildItem $tdExt)
+            $tdSrc   = if ($tdItems.Count -eq 1 -and $tdItems[0].PSIsContainer) { $tdItems[0].FullName } else { $tdExt }
+            New-Item -ItemType Directory -Path $tdDest -Force | Out-Null
+            Copy-Item (Join-Path $tdSrc '*') $tdDest -Recurse -Force
+            Write-Host "  [OK] $tdDest" -ForegroundColor Green
+        } catch {
+            Write-Host "  [略過] tinydroid 下載失敗：$($_.Exception.Message)" -ForegroundColor Yellow
         }
     }
 
